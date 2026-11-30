@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { buildScanChecks, persistScan, renderScanMarkdown, runScan } from "../src/commands/scan.js";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { buildScanChecks, evaluateScanGate, persistScan, renderScanMarkdown, runScan } from "../src/commands/scan.js";
 import { checkScanReuse } from "../src/scanCache.js";
 import type { ScanResult } from "../src/analyzers/types.js";
 
@@ -46,6 +48,67 @@ test("reliability is not called clean when no runnable tests exist", () => {
   const reliability = checks.find((check) => check.id === "reliability");
   assert.equal(reliability?.status, "skipped");
   assert.match(reliability?.summary ?? "", /no runnable test suite/);
+});
+
+test("CI gate is opt-in, checks severities, failed checks and minimum score", () => {
+  const audit = {
+    coverage: { sourceFiles: 4 },
+    score: { overall: 72 },
+    findings: [
+      { severity: "critical", lifecycle: "new", rule: "sql-injection", location: { file: "src/db.ts", line: 12 } },
+      { severity: "low", lifecycle: "suppressed", rule: "long-line", location: { file: "src/a.ts", line: 1 } },
+    ],
+  } as any;
+  const result = emptyScan({
+    audit,
+    checks: [
+      { id: "tests", label: "Tests", status: "failed", summary: "1 failed" },
+      { id: "audit", label: "Audit", status: "passed", summary: "72/100" },
+    ],
+  });
+
+  assert.equal(evaluateScanGate(result, {}).passed, true);
+  const severity = evaluateScanGate(result, { failOn: "high" });
+  assert.equal(severity.passed, false);
+  assert.match(severity.reasons.join("\n"), /active audit finding/);
+  assert.match(severity.reasons.join("\n"), /failed or errored check/);
+  assert.match(renderScanMarkdown({ ...result, audit: undefined, gate: severity }), /## CI gate/);
+
+  const score = evaluateScanGate(result, { minScore: 80 });
+  assert.equal(score.passed, false);
+  assert.match(score.reasons.join("\n"), /Engineering Quality Score is 72/);
+
+  const clean = emptyScan({ audit: { ...audit, findings: [] }, checks: [] });
+  assert.equal(evaluateScanGate(clean, { failOn: "low" }).passed, true);
+  assert.equal(evaluateScanGate(clean, { minScore: 70 }).passed, true);
+});
+
+test("scan CLI applies the gate to exit status and sealed JSON", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-gate-"));
+  try {
+    fs.writeFileSync(path.join(repo, "README.md"), "# empty fixture\n");
+    const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+    const tsx = new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url).href;
+    const run = spawnSync(
+      process.execPath,
+      ["--import", tsx, cli, "scan", repo, "--min-score", "80", "--json"],
+      { encoding: "utf8", timeout: 120000, windowsHide: true },
+    );
+    assert.equal(run.status, 1, run.stderr || run.stdout);
+    const payload = JSON.parse(run.stdout) as ScanResult;
+    assert.equal(payload.gate?.passed, false);
+    assert.match(payload.gate?.reasons.join("\n") ?? "", /cannot be enforced/);
+    assert.ok(fs.existsSync(path.join(repo, ".pitstop", "scan-latest.json")));
+  } finally {
+    try { fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* Windows handle */ }
+  }
+});
+
+test("minimum score fails closed when no auditable source exists", () => {
+  const audit = { coverage: { sourceFiles: 0 }, score: { overall: 100 }, findings: [] } as any;
+  const gate = evaluateScanGate(emptyScan({ audit }), { minScore: 80 });
+  assert.equal(gate.passed, false);
+  assert.match(gate.reasons.join("\n"), /cannot be enforced/);
 });
 
 test("complete scan never reuses a baseline that predates the audit and check matrix", () => {

@@ -4,6 +4,7 @@ import chalk from "chalk";
 import boxen from "boxen";
 import { Command } from "commander";
 import { safeExecAsync, commandExists, detectLanguage } from "../analyzers/util.js";
+import { detectPackageManager, workspaceTestCommand } from "../projectShape.js";
 
 export interface TestLayerSpec {
   layer: "unit" | "integration" | "e2e";
@@ -44,6 +45,7 @@ export function discoverTestLayers(repo: string): TestLayerSpec[] {
     }
   }
   const scripts = (pkg.scripts ?? {}) as Record<string, string>;
+  const manager = detectPackageManager(repo);
   const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) } as Record<string, string>;
   const binExists = (n: string) =>
     commandExists(n) || fs.existsSync(path.join(repo, "node_modules", ".bin", n));
@@ -52,7 +54,7 @@ export function discoverTestLayers(repo: string): TestLayerSpec[] {
 
   const unitScript = firstScript(["test", "test:unit", "unit"]);
   if (unitScript) {
-    layers.push({ layer: "unit", script: unitScript, runner: `npm script (${unitScript})` });
+    layers.push({ layer: "unit", script: unitScript, runner: `${manager} script (${unitScript})` });
   } else if (deps.vitest && binExists("vitest")) {
     layers.push({ layer: "unit", runner: "vitest", cmd: "vitest", args: ["run"] });
   } else if (deps.jest && binExists("jest")) {
@@ -63,7 +65,7 @@ export function discoverTestLayers(repo: string): TestLayerSpec[] {
 
   const itScript = firstScript(["test:integration", "test:it", "integration"]);
   if (itScript) {
-    layers.push({ layer: "integration", script: itScript, runner: `npm script (${itScript})` });
+    layers.push({ layer: "integration", script: itScript, runner: `${manager} script (${itScript})` });
   } else {
     const itDir = has("tests", "integration")
       ? "tests/integration"
@@ -81,7 +83,7 @@ export function discoverTestLayers(repo: string): TestLayerSpec[] {
 
   const e2eScript = firstScript(["test:e2e", "test:e2e:ci", "e2e", "test:playwright", "test:cypress"]);
   if (e2eScript) {
-    layers.push({ layer: "e2e", script: e2eScript, runner: `npm script (${e2eScript})` });
+    layers.push({ layer: "e2e", script: e2eScript, runner: `${manager} script (${e2eScript})` });
   } else if (
     deps.playwright ||
     has("playwright.config.ts") ||
@@ -96,6 +98,20 @@ export function discoverTestLayers(repo: string): TestLayerSpec[] {
     has("cypress.config.mjs")
   ) {
     layers.push({ layer: "e2e", runner: "cypress", cmd: "npx", args: ["cypress", "run"] });
+  }
+
+  // A monorepo often has no root test script: run the declared workspaces
+  // with a single recursive command instead of reporting "no tests".
+  if (!layers.some((layer) => layer.layer === "unit")) {
+    const workspace = workspaceTestCommand(repo);
+    if (workspace) {
+      layers.push({
+        layer: "unit",
+        runner: workspace.runner,
+        cmd: workspace.cmd,
+        args: workspace.args,
+      });
+    }
   }
 
   const lang = detectLanguage(repo);
@@ -186,7 +202,7 @@ export async function runTestLayer(
   try {
     const r = spec.cmd
       ? await safeExecAsync(spec.cmd, spec.args ?? [], repo, timeoutMs, childEnv)
-      : await safeExecAsync("npm", ["run", spec.script ?? "", "--silent"], repo, timeoutMs, childEnv);
+      : await safeExecAsync(detectPackageManager(repo), ["run", spec.script ?? "", "--silent"], repo, timeoutMs, childEnv);
     code = r.code;
     out = `${r.stdout}\n${r.stderr}`;
   } catch (err: any) {

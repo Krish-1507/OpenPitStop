@@ -1,5 +1,6 @@
 import type { Language } from "./util.js";
 import type { Finding } from "../findings/schema.js";
+import type { FindingSeverity } from "../audit/types.js";
 
 /**
  * Analyzer input shape. Legacy fields stay optional for backwards-compatible
@@ -250,7 +251,16 @@ export interface ScanCheck {
   durationMs?: number;
 }
 
+export interface ScanGate {
+  failOn?: FindingSeverity;
+  minScore?: number;
+  passed: boolean;
+  reasons: string[];
+}
+
 export interface ScanResult {
+  /** Optional CI gate evaluated by `pitstop scan --fail-on/--min-score`. */
+  gate?: ScanGate;
   /** Suppressed/accepted findings stay visible here and never affect the active score. */
   dismissed?: DismissedFinding[];
   /** Content-bound reuse metadata, present only for a stable full scan. */

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { commandExists } from "../analyzers/util.js";
+import { genericBuildCommand } from "../projectShape.js";
 import { adapterFor, languageDisplayName } from "./adapters.js";
 import { discoverLanguages, LANGUAGE_FILE_LIMIT, sourceFiles } from "./discovery.js";
 import { babelParser } from "./parsers/babelJs.js";
@@ -216,7 +217,9 @@ function buildCommands(repo: string, language: Language): string[] {
     const pkg = readPackage(repo);
     return typeof pkg?.scripts?.build === "string" ? [`${packageManager(repo)} run build`] : [];
   }
-  return adapter.build && commandExists(adapter.build.binary) ? [`${adapter.build.command} ${adapter.build.args.join(" ")}`] : [];
+  if (adapter.build && commandExists(adapter.build.binary)) return [`${adapter.build.command} ${adapter.build.args.join(" ")}`];
+  const custom = genericBuildCommand(repo);
+  return custom ? [custom.label] : [];
 }
 
 const FRAMEWORK_DEPS: Record<string, string> = {

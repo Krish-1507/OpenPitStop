@@ -18,8 +18,8 @@ import { computeScore, type ScoreResult } from "../report/score.js";
 import { createSpinner } from "../ui/spinner.js";
 import { seal } from "../evidence.js";
 import { applySuppressions } from "../findings/suppressions.js";
-import type { ScanCheck, ScanCheckStatus, ScanResult } from "../analyzers/types.js";
-import type { AuditReport } from "../audit/types.js";
+import type { ScanCheck, ScanCheckStatus, ScanGate, ScanResult } from "../analyzers/types.js";
+import { SEVERITY_ORDER, type AuditReport, type FindingSeverity } from "../audit/types.js";
 import type { StackLayerResult, StackResult } from "../verify/stack.js";
 
 function memTypeColor(t: MemoryType): (s: string) => string {
@@ -322,6 +322,16 @@ export function renderBox(r: ScanResult): string {
     );
     lines.push(renderCheckMatrix(r));
   }
+  if (r.gate) {
+    lines.push("");
+    lines.push(
+      `${label("CI gate")}: ${r.gate.passed ? chalk.green("PASSED") : chalk.red("FAILED")}` +
+        (r.gate.failOn ? chalk.dim(` · fail-on ${r.gate.failOn}`) : "") +
+        (r.gate.minScore !== undefined ? chalk.dim(` · min-score ${r.gate.minScore}`) : ""),
+    );
+    for (const reason of r.gate.reasons.slice(0, 4)) lines.push(`  ${chalk.red("•")} ${reason}`);
+    if (r.gate.reasons.length > 4) lines.push(chalk.dim(`  … ${r.gate.reasons.length - 4} more`));
+  }
 
   const content =
     lines.join("\n") +
@@ -343,6 +353,8 @@ export interface RunScanOptions {
   reuse?: boolean;
   /** Run the deep engineering audit plus typecheck/lint. CLI `pitstop scan` sets this. */
   complete?: boolean;
+  /** Opt-in CI gate; stored with the scan evidence when requested. */
+  gate?: ScanGateOptions;
 }
 
 /**
@@ -415,6 +427,7 @@ async function runScanImpl(
     }
     result.checks = buildScanChecks(result, { audit: auditError, verification: verificationError });
   }
+  if (opts.gate) result.gate = evaluateScanGate(result, opts.gate);
 
   const after = snapshotRepo(repo);
   if (before && after && before.digest === after.digest && inputs === scanInputs(opts, repo) && !opts.ledger) {
@@ -498,6 +511,64 @@ function verificationChecks(verification: StackResult | undefined, error: string
     summary: "verification stack could not run",
     detail: error,
   }));
+}
+
+export interface ScanGateOptions {
+  failOn?: FindingSeverity;
+  minScore?: number;
+}
+
+/**
+ * Evaluate the optional CI gate. Both flags are opt-in; without them a scan
+ * keeps its historical behavior and exits 0. A failed or errored check is
+ * always a gate failure once a gate is requested, because silently passing a
+ * green score over a crashed test run is exactly the failure mode to avoid.
+ */
+export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): ScanGate {
+  const reasons: string[] = [];
+  if (options.failOn) {
+    const active = (result.audit?.findings ?? []).filter(
+      (finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved",
+    );
+    if (!result.audit) {
+      reasons.push(`--fail-on ${options.failOn}: audit evidence is unavailable`);
+    } else {
+      const hits = active.filter((finding) => SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[options.failOn!]);
+      if (hits.length > 0) {
+        const first = hits[0];
+        reasons.push(
+          `${hits.length} active audit finding(s) at or above ${options.failOn}: ` +
+            `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`,
+        );
+      }
+    }
+  }
+
+  if (options.minScore !== undefined) {
+    if (!result.audit || result.audit.coverage.sourceFiles === 0) {
+      reasons.push(`--min-score ${options.minScore}: no auditable source files, so the score cannot be enforced`);
+    } else if (result.audit.score.overall < options.minScore) {
+      reasons.push(`--min-score ${options.minScore}: Engineering Quality Score is ${result.audit.score.overall}`);
+    }
+  }
+
+  if (options.failOn !== undefined || options.minScore !== undefined) {
+    const failed = (result.checks ?? []).filter((check) => check.status === "failed" || check.status === "error");
+    if (failed.length > 0) {
+      reasons.push(
+        `${failed.length} failed or errored check(s): ` +
+          failed.slice(0, 5).map((check) => check.label.toLowerCase()).join(", ") +
+          (failed.length > 5 ? ", ..." : ""),
+      );
+    }
+  }
+
+  return {
+    ...(options.failOn ? { failOn: options.failOn } : {}),
+    ...(options.minScore !== undefined ? { minScore: options.minScore } : {}),
+    passed: reasons.length === 0,
+    reasons,
+  };
 }
 
 export function buildScanChecks(
@@ -730,6 +801,13 @@ export function renderScanMarkdown(result: ScanResult): string {
     if (passedChecks.length === 0) lines.push("None.");
     for (const check of passedChecks) lines.push("- " + mdCell(check.label) + ": " + mdCell(check.summary));
   }
+  if (result.gate) {
+    lines.push("", "## CI gate", "", result.gate.passed ? "**PASSED**" : "**FAILED**");
+    if (result.gate.failOn) lines.push("- Fail on: " + result.gate.failOn + " or above");
+    if (result.gate.minScore !== undefined) lines.push("- Minimum Engineering Quality Score: " + result.gate.minScore);
+    if (result.gate.reasons.length === 0) lines.push("- No gate violations.");
+    for (const reason of result.gate.reasons) lines.push("- " + mdCell(reason));
+  }
   if (result.audit) {
     const audit = result.audit;
     const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
@@ -795,6 +873,20 @@ export function renderSecurityFixes(r: ScanResult): string {
   return lines.join("\n");
 }
 
+function parseScanSeverity(value: string): FindingSeverity {
+  if (value === "critical" || value === "high" || value === "medium" || value === "low") return value;
+  throw new Error(`Invalid --fail-on severity "${value}". Use critical, high, medium or low.`);
+}
+
+function parseMinScore(value: string): number {
+  const trimmed = value.trim();
+  const parsed = Number(trimmed);
+  if (trimmed.length === 0 || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    throw new Error(`Invalid --min-score "${value}". Use a number from 0 to 100.`);
+  }
+  return parsed;
+}
+
 export const scan = new Command("scan")
   .description("Run every analyzer, the deep engineering audit and typecheck/lint, then report pass/fail and the score")
   .argument("[repo]", "path to the repo to scan", ".")
@@ -806,6 +898,15 @@ export const scan = new Command("scan")
   )
   .option("--json", "print the raw scan result as JSON instead of the boxed report")
   .option("--report <file>", "also write the Markdown report to this path (.pitstop/scan-latest.md is always written)")
+  .option(
+    "--fail-on <severity>",
+    "exit 1 when an active audit finding is at or above this severity " +
+      "(critical, high, medium, low), or when any check failed or errored",
+  )
+  .option(
+    "--min-score <n>",
+    "exit 1 when the Engineering Quality Score is below n (0-100); fails closed when there is no auditable source",
+  )
   .option(
     "--reuse",
     "token-economy: if the working tree is unchanged since the last scan, return the sealed " +
@@ -820,10 +921,29 @@ export const scan = new Command("scan")
   .action(
     async (
       repoArg: string,
-      options: { ledger?: boolean; json?: boolean; reliabilityRuns?: string; reuse?: boolean; report?: string },
+      options: {
+        ledger?: boolean;
+        json?: boolean;
+        reliabilityRuns?: string;
+        reuse?: boolean;
+        report?: string;
+        failOn?: string;
+        minScore?: string;
+      },
     ) => {
       const repo = path.resolve(repoArg);
       const reliabilityRuns = Math.max(1, Math.floor(Number(options.reliabilityRuns) || 2));
+      let failOn: FindingSeverity | undefined;
+      let minScore: number | undefined;
+      try {
+        failOn = options.failOn ? parseScanSeverity(options.failOn) : undefined;
+        minScore = options.minScore !== undefined ? parseMinScore(options.minScore) : undefined;
+      } catch (error: any) {
+        console.error(chalk.red(error.message));
+        process.exitCode = 1;
+        return;
+      }
+      const gateOptions: ScanGateOptions = { ...(failOn ? { failOn } : {}), ...(minScore !== undefined ? { minScore } : {}) };
       if (!options.json) {
         console.log(
           chalk.cyan(
@@ -837,6 +957,15 @@ export const scan = new Command("scan")
       if (options.reuse) {
         const reused = reuseScan(repo, { ledger: options.ledger, reliabilityRuns, complete: true });
         if (reused) {
+          if (failOn !== undefined || minScore !== undefined) {
+            reused.gate = evaluateScanGate(reused, gateOptions);
+            persistScan(repo, reused);
+          } else if (reused.gate) {
+            // Do not leave a stale gate in scan-latest.json when this invocation
+            // intentionally asks for no gate.
+            delete reused.gate;
+            persistScan(repo, reused);
+          }
           const markdown = writeScanMarkdown(repo, reused);
           if (options.report) writeScanMarkdown(repo, reused, options.report);
           if (options.json) {
@@ -850,6 +979,8 @@ export const scan = new Command("scan")
               ),
             );
           }
+          if (reused.gate && !reused.gate.passed) process.exitCode = 1;
+          if (options.ledger && reused.ledger?.status !== "ok") process.exitCode = 2;
           return;
         }
       }
@@ -859,6 +990,7 @@ export const scan = new Command("scan")
           ledger: options.ledger,
           reliabilityRuns,
           complete: true,
+          ...(failOn !== undefined || minScore !== undefined ? { gate: gateOptions } : {}),
         });
         return { result, file };
       };
@@ -878,8 +1010,11 @@ export const scan = new Command("scan")
         }
       }
 
+      if (failOn !== undefined || minScore !== undefined) result.gate = evaluateScanGate(result, gateOptions);
+      else delete result.gate;
       const markdown = writeScanMarkdown(repo, result);
       if (options.report) writeScanMarkdown(repo, result, options.report);
+      if (result.gate && !result.gate.passed) process.exitCode = 1;
       if (options.ledger && result.ledger?.status !== "ok") process.exitCode = 2;
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));

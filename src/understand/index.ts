@@ -4,6 +4,7 @@ import { seal, type OpenPitStopEvidence } from "../evidence.js";
 import { detectLanguage, walkFiles, type Language } from "../analyzers/util.js";
 import { LANGUAGE_ADAPTERS } from "../languages/adapters.js";
 import { discoverTestLayers, type TestLayerSpec } from "../commands/test.js";
+import { detectPackageManager, discoverBuildSystems, discoverWorkspaces, workspaceTestCommand, type BuildSystemInfo, type WorkspaceInfo } from "../projectShape.js";
 
 /**
  * understand/index.ts — REPO AWARENESS.
@@ -47,7 +48,7 @@ export interface RepoUnderstanding {
   primaryLanguage: Language;
   languages: Language[];
   frameworks: string[];
-  packageManager: "npm" | "yarn" | "pnpm" | "unknown";
+  packageManager: "npm" | "yarn" | "pnpm" | "bun" | "unknown";
   scripts: Record<string, string>;
   verificationCommands: {
     test?: string;
@@ -58,6 +59,10 @@ export interface RepoUnderstanding {
     e2e?: string;
   };
   testLayers: TestLayerSpec[];
+  /** Declared package workspaces, with only directories that really contain a package.json. */
+  workspaces?: WorkspaceInfo | null;
+  /** Build-system markers found at the repository root (or the declared workspace roots). */
+  buildSystems?: BuildSystemInfo[];
   ci: { provider: string | null; workflows: string[] };
   moduleMap: { dir: string; files: number; role: string }[];
   entryPoints: string[];
@@ -212,6 +217,8 @@ export function buildUnderstanding(repo: string): RepoUnderstanding {
     scripts: {},
     verificationCommands: {},
     testLayers: [],
+    workspaces: null,
+    buildSystems: [],
     ci: { provider: null, workflows: [] },
     moduleMap: [],
     entryPoints: [],
@@ -240,13 +247,12 @@ export function buildUnderstanding(repo: string): RepoUnderstanding {
       u.frameworks = [...new Set(Object.keys(deps).filter((d) => FRAMEWORKS[d]).map((d) => FRAMEWORKS[d]))];
       if (deps.typescript || fs.existsSync(path.join(repoAbs, "tsconfig.json"))) u.frameworks.push("typescript");
       u.frameworks = [...new Set(u.frameworks)];
-      u.packageManager = fs.existsSync(path.join(repoAbs, "pnpm-lock.yaml"))
-        ? "pnpm"
-        : fs.existsSync(path.join(repoAbs, "yarn.lock"))
-          ? "yarn"
-          : fs.existsSync(path.join(repoAbs, "package-lock.json"))
-            ? "npm"
-            : "unknown";
+      const hasManagerEvidence =
+        typeof pkg.packageManager === "string" ||
+        ["pnpm-lock.yaml", "yarn.lock", "package-lock.json", "bun.lock", "bun.lockb"].some((file) =>
+          fs.existsSync(path.join(repoAbs, file)),
+        );
+      u.packageManager = hasManagerEvidence ? detectPackageManager(repoAbs) : "unknown";
       if (pkg.main) u.entryPoints.push(pkg.main);
       if (pkg.bin) u.entryPoints.push(...(typeof pkg.bin === "string" ? [pkg.bin] : Object.values(pkg.bin)));
     } catch { /* malformed package.json — leave scripts empty, do not guess */ }
@@ -254,12 +260,23 @@ export function buildUnderstanding(repo: string): RepoUnderstanding {
 
   // ---- verification commands: prefer explicit scripts, then conventional files
   const has = (s: string) => typeof u.scripts[s] === "string" && u.scripts[s].length > 0;
-  if (has("test")) u.verificationCommands.test = `npm run test`;
-  if (has("typecheck")) u.verificationCommands.typecheck = `npm run typecheck`;
-  else if (fs.existsSync(path.join(repoAbs, "tsconfig.json"))) u.verificationCommands.typecheck = `npx tsc --noEmit`;
-  if (has("lint")) u.verificationCommands.lint = `npm run lint`;
-  else if (deps_has(u.frameworks, "eslint")) u.verificationCommands.lint = `npx eslint .`;
-  if (has("build")) u.verificationCommands.build = `npm run build`;
+  const scriptManager = u.packageManager === "pnpm" || u.packageManager === "yarn" || u.packageManager === "bun" ? u.packageManager : "npm";
+  if (has("test")) u.verificationCommands.test = `${scriptManager} run test`;
+  if (has("typecheck")) u.verificationCommands.typecheck = `${scriptManager} run typecheck`;
+  else if (fs.existsSync(path.join(repoAbs, "tsconfig.json"))) {
+    u.verificationCommands.typecheck = scriptManager === "npm" ? "npx tsc --noEmit" : `${scriptManager} exec tsc --noEmit`;
+  }
+  if (has("lint")) u.verificationCommands.lint = `${scriptManager} run lint`;
+  else if (deps_has(u.frameworks, "eslint")) {
+    u.verificationCommands.lint = scriptManager === "npm" ? "npx eslint ." : `${scriptManager} exec eslint .`;
+  }
+  if (has("build")) u.verificationCommands.build = `${scriptManager} run build`;
+  u.workspaces = discoverWorkspaces(repoAbs);
+  u.buildSystems = discoverBuildSystems(repoAbs);
+  if (!u.verificationCommands.test) {
+    const workspaceTests = workspaceTestCommand(repoAbs);
+    if (workspaceTests) u.verificationCommands.test = [workspaceTests.cmd, ...workspaceTests.args].join(" ");
+  }
   u.testLayers = discoverTestLayers(repoAbs);
   const integration = u.testLayers.find((l) => l.layer === "integration");
   const e2e = u.testLayers.find((l) => l.layer === "e2e");
