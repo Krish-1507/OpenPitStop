@@ -1,5 +1,6 @@
 import type { Language } from "./util.js";
 import type { Finding } from "../findings/schema.js";
+import type { FindingSeverity } from "../audit/types.js";
 
 /**
  * Analyzer input shape. Legacy fields stay optional for backwards-compatible
@@ -238,7 +239,32 @@ export interface DismissedFinding {
   suppression: import("../findings/suppressions.js").Suppression;
 }
 
+export type ScanCheckStatus = "passed" | "failed" | "attention" | "skipped" | "error" | "not-run";
+
+/** One row of the consolidated pass/fail matrix printed by `pitstop scan`. */
+export interface ScanCheck {
+  id: string;
+  label: string;
+  status: ScanCheckStatus;
+  summary: string;
+  detail?: string;
+  durationMs?: number;
+}
+
+export type ScanGateFailOn = FindingSeverity | "new";
+
+export interface ScanGate {
+  failOn?: ScanGateFailOn;
+  minScore?: number;
+  passed: boolean;
+  /** 0 when passed, 1 when this gate should fail CI. */
+  exitCode: 0 | 1;
+  reasons: string[];
+}
+
 export interface ScanResult {
+  /** Optional CI gate evaluated by `pitstop scan --fail-on/--min-score`. */
+  gate?: ScanGate;
   /** Suppressed/accepted findings stay visible here and never affect the active score. */
   dismissed?: DismissedFinding[];
   /** Content-bound reuse metadata, present only for a stable full scan. */
@@ -247,6 +273,12 @@ export interface ScanResult {
   repo: string;
   /** `try` was produced by the quick `pitstop try` pass (tests/perf/reliability intentionally skipped). */
   mode?: "full" | "try";
+  /** Present when the caller requested the complete scan (CLI `pitstop scan`). */
+  audit?: import("../audit/types.js").AuditReport;
+  /** Typecheck/lint verification evidence collected by the complete scan. */
+  verification?: import("../verify/stack.js").StackResult;
+  /** Consolidated checks from every analyzer and the deep audit. */
+  checks?: ScanCheck[];
   language: Language;
   dependencyGraph: DependencyGraphResult;
   security: SecurityResult;

@@ -37,6 +37,7 @@ import { acceptanceVerify } from "./commands/acceptanceVerify.js";
 import { regressionCheck } from "./commands/regressionCheck.js";
 import { explain } from "./commands/explain.js";
 import { understand } from "./commands/understand.js";
+import { audit } from "./commands/audit.js";
 import { plan } from "./commands/plan.js";
 import { architectureCheck } from "./commands/architectureCheck.js";
 import { verifyStack } from "./commands/verifyStack.js";
@@ -49,6 +50,8 @@ import { map } from "./commands/map.js";
 import { impact } from "./commands/impact.js";
 import { bench } from "./commands/bench.js";
 import { mcp } from "./commands/mcp.js";
+import { update } from "./commands/update.js";
+import { rewriteNaturalLanguageArgs } from "./intent.js";
 
 /**
  * Last line of defense: a crash is a bug report, not a stack dump on someone's
@@ -74,14 +77,15 @@ function friendlyCrash(kind: string, err: unknown): void {
   }
 }
 
-process.on("uncaughtException", (err) => {
-  friendlyCrash("crash", err);
-  process.exit(1);
-});
-process.on("unhandledRejection", (err) => {
-  friendlyCrash("error", err);
-  process.exit(1);
-});
+function fatal(kind: string, err: unknown): void {
+  friendlyCrash(kind, err);
+  // 4 is reserved for an internal crash; 2 is a usage error; 1 is a gate fail.
+  // Exit immediately: a lingering spinner or child process can otherwise keep
+  // the event loop alive and turn a crash into a hung CI job.
+  process.exit(4);
+}
+process.on("uncaughtException", (err) => fatal("crash", err));
+process.on("unhandledRejection", (err) => fatal("error", err));
 
 function readVersion(): string {
   try {
@@ -101,7 +105,10 @@ program
   .description("Repo-aware engineering and security verification for coding agents. Run `pitstop` for the guided start.")
   .version(readVersion())
   .option("--setup", "repeat the guided first-run setup instead of showing the returning-user menu")
-  .option("-y, --yes", "with `pitstop`, preselect all detected agents but still preview and confirm before writing")
+  .option(
+    "-y, --yes",
+    "approve an otherwise-confirmed action: preselect agents for bare `pitstop` (still previews), or permit `audit --apply` to edit only its isolated worktree",
+  )
   .option("--no-input", "never prompt, even on a terminal")
   .option("--skip-onboarding", "skip the guided flow and exit; useful in scripts that only use named commands")
   .action((opts: { setup?: boolean; yes?: boolean; input?: boolean; skipOnboarding?: boolean }) =>
@@ -109,6 +116,7 @@ program
   );
 
 program.addCommand(check);
+program.addCommand(audit);
 program.addCommand(suppress);
 program.addCommand(languages);
 program.addCommand(map);
@@ -118,6 +126,7 @@ program.addCommand(mcp);
 
 program.addCommand(install);
 program.addCommand(scan);
+program.addCommand(update);
 program.addCommand(verify);
 program.addCommand(memory);
 program.addCommand(report);
@@ -156,4 +165,20 @@ program.addCommand(architectureCheck);
 program.addCommand(verifyStack);
 program.addCommand(flow);
 
-program.parseAsync(process.argv);
+const knownCommands = new Set(
+  program.commands.flatMap((command) => [command.name(), ...command.aliases()]),
+);
+program.exitOverride();
+program.parseAsync(
+  [process.argv[0], process.argv[1], ...rewriteNaturalLanguageArgs(process.argv.slice(2), knownCommands)],
+).catch((err: any) => {
+  const code = typeof err?.code === "string" ? err.code : "";
+  if (code === "commander.helpDisplayed" || code === "commander.version") return;
+  if (code.startsWith("commander.")) {
+    // Commander already printed the usage message; do not dress a typo as a crash.
+    process.exitCode = 2;
+    return;
+  }
+  friendlyCrash("error", err);
+  process.exitCode = 4;
+});

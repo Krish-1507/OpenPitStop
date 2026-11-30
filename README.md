@@ -18,6 +18,16 @@ and explicit `UNPROVEN` results when the checks cannot establish an answer.
 
 **Local CLI · Bring your own coding agent · No PitStop account · No telemetry · MIT**
 
+> **Project status:** OpenPitStop is young and maintained by one contributor. The demo below is an onboarding aid, not field evidence. Read the [reality check](#reality-check) before adopting it for a production gate.
+
+<p align="center">
+  <a href="https://github.com/Krish-1507/OpenPitStop/raw/main/Launch%20Video.mp4">
+    <img src="docs/media/launch-poster.jpg" alt="Watch the OpenPitStop launch video" width="880">
+  </a>
+</p>
+
+<p align="center"><strong><a href="https://github.com/Krish-1507/OpenPitStop/raw/main/Launch%20Video.mp4">▶ Watch the 90-second launch video</a></strong></p>
+
 ## Start in 60 seconds
 
 Requires **Node.js 22+** and npm. Git is needed for change comparison and isolated worktrees.
@@ -55,12 +65,71 @@ npx openpitstop try .
 `try` runs the lighter checks and saves a baseline. It does not run the full test/build
 stack; duration depends on the repository and installed tools.
 
+### One command for the whole repository
+
+```bash
+pitstop scan .
+```
+
+`pitstop scan` sweeps the repository once and runs every check OpenPitStop has: dependency
+graph, static security, duplication, tests, reliability, accessibility, DevEx, typecheck,
+lint, and the deep engineering-quality audit. It prints a pass/fail/attention table, the
+OpenPitStop score and the Engineering Quality Score, then writes both JSON evidence
+(`.pitstop/scan-latest.json`) and a readable Markdown report (`.pitstop/scan-latest.md`).
+Use `--report <file>` to choose the Markdown path, `--json` for automation, and `--reuse`
+only when the sealed baseline still matches the current inputs. Timestamped scan and audit
+history is pruned to the latest 20 files plus the live `*-latest` artifacts.
+
+A skipped check is never counted as passed. Missing tools, an unreadable manifest or a
+failed analyzer stay visible with their reason, and the audit lowers its confidence and
+widens its band instead of calling the repository clean.
+
+For CI, turn the same scan into a gate:
+
+```bash
+pitstop scan . --fail-on high --min-score 80
+```
+
+The command exits `1` when a confirmed active finding is at or above the chosen severity,
+the Engineering Quality Score is below the minimum, or any check failed or errored. Use
+`--fail-on new` to gate only findings absent from the sealed baseline (without a baseline,
+every active finding is new). Potential and
+unproven findings stay visible but do not fail the gate. A minimum
+score fails closed when there are no auditable source files, instead of treating an empty
+repository as a perfect one. Exit codes: `0` passed, `1` gate failed, `2` usage or invalid
+input, `3` ledger integrity abort (takes precedence over a gate failure), `4` internal crash.
+
+Natural language works without memorizing commands:
+
+```bash
+pitstop find vulnerabilities
+pitstop scan everything
+pitstop audit engineering quality
+```
+
+These route through the same fixed, local command builder as `pitstop ask`; they never
+execute shell text. Use `pitstop ask "<request>" --dry-run` to preview a side-effecting
+request, or `pitstop <command> --help` for the exact options.
+
+### Keep OpenPitStop current
+
+```bash
+pitstop update            # install the latest npm release
+pitstop update --check    # check without installing
+pitstop-update            # standalone binary, same behavior
+```
+
+When the installed version is already current, the command prints exactly
+`You're up to date with OpenPitStop!!`. Updates install the global npm package and verify
+the installed version before reporting success; `--dry-run`, `--json`, `--tag` and
+`--registry` are available for automation.
+
 ### Check at three depths
 
 | Command | Runs | Honest limit |
 |---|---|---|
 | `pitstop check quick .` | Project understanding, dependency graph, static security, duplication, accessibility, DevEx | Tests, build and flaky detection are reported as skipped |
-| `pitstop check deep .` | The full `pitstop scan` stack | Missing tools/layers remain visible as skipped |
+| `pitstop check deep .` | The full analyzer scan: dependency graph, security, duplication, tests, reliability, accessibility and DevEx | Missing tools/layers remain visible as skipped; run `pitstop scan` for the complete scan plus deep audit and typecheck/lint |
 | `pitstop check ship .` | Deep scan plus typecheck, lint, build, verification stack and strict gate | Insufficient evidence returns a nonzero exit; it is never presented as ready |
 
 Every check writes sealed evidence to `.pitstop/check-latest.json`, explains the highest
@@ -69,6 +138,25 @@ skipped checks with reasons, and ends with concrete next steps. `--json` returns
 report for automation. Quick/deep exit `0` when the check completed; ship propagates the
 strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 
+### Audit the whole repository, not just the diff
+
+| Command | Runs | Honest limit |
+|---|---|---|
+| `pitstop audit .` | Repository index, eight measured areas, traceable Engineering Quality Score, risk predictions and a 15-section report | Static patterns, not runtime proof; every non-JS/Python source language gets lexical rules only, disclosed as such and never called clean |
+| `pitstop audit . --mode quick` | Fast index and rules pass | Security, git churn and full analyzers are skipped; the report says so |
+| `pitstop audit . --mode full` | Deep pass plus existing security/test/reliability/build analyzers | May execute the project's test/build scripts; not a penetration test, coverage run or certification |
+| `pitstop audit . --fix-plan` | A sealed, line-checked plan of deterministic patches | Nothing is edited; apply in an isolated worktree with `--yes` |
+
+Every audit writes sealed evidence to `.pitstop/audit-latest.json` (unless `--no-persist`),
+maps every score point to a finding, and separates confirmed, potential and unproven
+claims. Both `pitstop audit --fail-on high` and the complete `pitstop scan --fail-on high`
+fail only confirmed active findings at or above that severity; potential/unproven findings
+remain visible in the report but are not treated as proof for a CI gate.
+Seals are unkeyed SHA-256 checksums: tamper-evident, not tamper-proof against someone who
+can rewrite the artifact and recompute the digest. The v2 seal covers nested evidence; v1
+legacy reports stay readable with that limitation stated explicitly.
+[Audit guide](docs/audit.md).
+
 ### See language support and attack surface
 
 | Command | Runs | Honest limit |
@@ -76,9 +164,13 @@ strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 | `pitstop languages .` | Detection, parser, analyzer, test/build, framework and verification support per language | `Parsed` is not `Analyzed`; `Verified` is never inferred. [Details](docs/languages.md) |
 | `pitstop map .` | Candidate routes, entry points, auth/data-path evidence and infrastructure | Routes and path labels are leads, not live reachability or permission proof |
 
-JavaScript/TypeScript use Babel, Python uses its AST in an isolated process, and other
-languages use Tree-sitter when the user installs a grammar or an explicitly labeled
-heuristic when they do not. Missing grammars and tools stay visible.
+JavaScript/TypeScript use Babel, Python uses an indentation-aware lexical index, and every
+other recognized source language is indexed lexically by the audit: string/number
+literals, hardcoded URLs and paths, repeated magic numbers, long lines and comment
+stripping, with **no AST, call graph or language-specific semantics**. The broader
+`pitstop languages` capability uses Tree-sitter or an explicitly labeled heuristic when a
+grammar is installed; that is separate from the audit and is never implied by it. Missing
+grammars and tools stay visible.
 
 Install the slash command into your coding CLI, then speak naturally:
 
@@ -89,6 +181,7 @@ pitstop install
 ```text
 /pitstop find vulnerabilities in this repo
 /pitstop find and fix vulnerabilities in this repo
+/pitstop audit this repo
 /pitstop review my changes
 ```
 
@@ -100,6 +193,8 @@ Then say what you need:
 
 | Your request | PitStop runs internally |
 |---|---|
+| `pitstop find vulnerabilities` | Complete repository scan, including the deep audit |
+| `pitstop scan everything` | Same complete scan; no `ask` prefix needed |
 | `pitstop ask "check the security of this app"` | Static security review; no app boot |
 | `pitstop ask "check tests types lint and build"` | Discovered verification layers, with failure diagnosis |
 | `pitstop ask "review my changes"` | Repo understanding → architecture → verification stack → evidence gate |
@@ -110,8 +205,10 @@ Then say what you need:
 
 The router runs locally and makes **no LLM call**. It recognizes common requests; it is
 not a general language model. Unknown requests and unsupported constraints run nothing.
-Use `--dry-run` to preview, `--repo ./app` to select a repository, or `--json` for a
-machine-readable routing preview. The executed command's exit code is preserved.
+The same router accepts an unknown first phrase directly (`pitstop find vulnerabilities`)
+and rewrites it to a fixed `ask` argv; it never runs shell text. Use `--dry-run` to preview,
+`--repo ./app` to select a repository, or `--json` for a machine-readable routing preview.
+The executed command's exit code is preserved.
 
 Actions that write source, launch a paid agent, install integrations, or actively attack
 an app are previewed until you add `--execute`:
@@ -156,10 +253,6 @@ Repo awareness is structural analysis and declared rules. Semantic design judgme
 belongs to the developer and host agent. A plan or gate checks behavior within its scope;
 it does not prevent a separately running agent from editing files.
 
-<p align="center">
-  <img src="docs/media/flow.gif" alt="OpenPitStop verification pipeline" width="880">
-</p>
-
 ## Feature tour
 
 ### Understand, plan and protect the architecture
@@ -200,10 +293,6 @@ related findings are grouped. Optional missing tools are reported as skipped.
 
 The **0–100 score** summarizes the categories that ran. It is not a probability of
 correctness or security: always read the coverage and skipped categories alongside it.
-
-<p align="center">
-  <img src="docs/media/scan.gif" alt="Repository score and findings" width="880">
-</p>
 
 ### Test pyramid and failure diagnosis
 
@@ -250,10 +339,6 @@ never a clean security verdict. Non-Node/native dependencies need a prepared Lin
 selected with `PITSTOP_SANDBOX_IMAGE`; use a trusted image with Node and your runtime.
 Dependencies must already work on Linux; the isolated run cannot download them.
 See [execution and spending controls](docs/release-controls.md).
-
-<p align="center">
-  <img src="docs/media/pen.gif" alt="Live security probes and evidence" width="880">
-</p>
 
 ### Verification beyond a green suite
 
@@ -405,9 +490,9 @@ extension integration. [Installer targets](src/installer/targets.ts).
 
 | Job | Commands |
 |---|---|
-| Start and navigate | bare `pitstop`, `check`, `ask`, `next`, `try`, `demo` |
+| Start and navigate | bare `pitstop`, `check`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
 | Understand, map and plan | `understand`, `languages`, `map`, `impact`, `plan`, `architecture-check`, `memory` |
-| Measure and diagnose | `scan`, `check`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench` |
+| Measure and diagnose | `scan`, `check`, `audit`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench` |
 | Triage findings | `inspect`, `suppress` |
 | Fix and inspect | `inspect`, `repro`, `drive`, `fix` |
 | Security | `pen`, `pen --static`, `pen --fix`, `scan --ledger` |
@@ -421,6 +506,33 @@ fingerprints, confidence, source tool and scoped suppressions. `share` creates a
 screenshot-ready card. `ci` produces PR-ready reports, and `install --hooks` installs a
 pre-commit gate. See the [GitHub Action guide](docs/github-action.md),
 [repository workflow guide](docs/repo-discipline.md) and [MCP guide](docs/mcp.md).
+
+## Reality check
+
+OpenPitStop is a young project, not a mature platform. It is currently maintained by one
+contributor, has no independent security review or field study, and the launch video is a
+demo, not adoption evidence. The honest answers matter more than the tagline:
+
+| Question | Honest answer today |
+|---|---|
+| Does it understand my repository? | It maps structural facts: languages, imports, dependency graph, tests, routes, architecture rules and risk areas. JS/TS always has parser-backed paths; Python has them when a local interpreter is available, with lexical fallback otherwise. Other languages get lexical audit coverage marked `semantic: lexical`; `pitstop languages` can add optional tree-sitter parsing when a grammar is installed, but there is no general call graph or claim of semantic parity. |
+| Can it find vulnerabilities? | It finds common, pattern-visible classes and can run opt-in scripted probes. It does not synthesize novel business-logic exploits or reason like a context-aware human pentester. False positives and missed context-heavy bugs are expected. |
+| Will it work in my monorepo? | Declared npm, pnpm, Yarn and Bun workspaces are discovered, and workspace test scripts can run through one recursive command. Root build markers (Make, CMake, Bazel, Maven, Gradle, Cargo, Go, Swift, .NET, Just, Task, Mix and others) are reported. Configure/install steps are never guessed; nested build files may be missed. |
+| Is it a drop-in replacement for my current tools? | No. If you already run a mature CI, SAST, architecture linter or security program, keep it. OpenPitStop is an optional local workflow and evidence layer, not a substitute for those controls. |
+| Is it proven at scale? | No. The test suite, curated fixtures and public benchmark are useful engineering checks, but they are not an independent field study of large third-party repositories. Treat first results as hypotheses to verify. |
+
+Evaluate it on your own code, not on the demo:
+
+```bash
+pitstop scan . --fail-on high --min-score 70
+```
+
+Read `.pitstop/scan-latest.md`; verify each high-severity finding in context, record false
+positives, and compare two runs before adding the gate to CI. A green local scan is evidence
+about the checks that ran, not a statement that the application is secure.
+
+See [real-world readiness](docs/real-world-readiness.md) for the validation method, known
+limits and what would count as stronger evidence.
 
 ## Where OpenPitStop fits
 
@@ -436,7 +548,7 @@ remain useful alongside it; the project does not claim universal detection super
 | [Aider](https://aider.chat/docs/repomap.html) | AI coding with repository maps and relevant context | A host editing agent; PitStop adds independently executed checks around its changes. |
 
 Research checked **2026-09-25** against the linked primary sources; the command surface was
-re-verified for **2026-11-26** (1.11.0). This is a capability comparison, not a benchmark.
+re-verified for **2026-11-30** (1.12.0). This is a capability comparison, not a benchmark.
 [Detailed audit, research and next milestones](docs/engineering-review.md).
 
 ## Architecture and limits

@@ -14,7 +14,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canonicalize, digestOf, seal, checkEvidence } from "../src/evidence.js";
+import { canonicalize, digestOf, seal, checkEvidence, LEGACY_EVIDENCE_SCHEME } from "../src/evidence.js";
 
 function roundTrip(doc: object): object {
   return JSON.parse(JSON.stringify(seal(doc, "pitstop scan result for /tmp/repo")));
@@ -47,6 +47,30 @@ test("editing a field after sealing is detected as tampered", () => {
   const check = checkEvidence(persisted);
   assert.equal(check.status, "tampered");
   assert.equal(check.expected, (persisted as any).evidence.digest);
+});
+
+test("v2 seal covers nested evidence fields", () => {
+  const persisted = roundTrip({ findings: [{ rule: "x", evidence: [{ detail: "original" }] }] }) as Record<string, any>;
+  persisted.findings[0].evidence[0].detail = "edited";
+  assert.equal(checkEvidence(persisted).status, "tampered");
+});
+
+test("legacy v1 seals verify but disclose that nested evidence is uncovered", () => {
+  const doc: Record<string, any> = {
+    score: 1,
+    findings: [{ rule: "r", evidence: [{ detail: "original" }] }],
+    evidence: {
+      scheme: LEGACY_EVIDENCE_SCHEME,
+      digest: digestOf({ score: 1, findings: [{ rule: "r" }] }),
+      of: "legacy fixture",
+      signedAt: "2026-01-01T00:00:00.000Z",
+    },
+  };
+  const first = checkEvidence(doc);
+  assert.equal(first.status, "verified");
+  assert.match(first.reason ?? "", /nested evidence keys are not covered/);
+  doc.findings[0].evidence[0].detail = "edited";
+  assert.equal(checkEvidence(doc).status, "verified", "v1 limitation is explicit, not silently upgraded");
 });
 
 test("deleting the evidence block is reported as missing", () => {

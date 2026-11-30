@@ -68,12 +68,38 @@ The action keeps the legacy gate for compatibility, so an `UNPROVEN` result can 
 `0` in older repositories. For a release that must prove itself, run
 `npx openpitstop check ship` (strict gate) in your workflow as a separate step.
 
+### Manual scan gate (no Action required)
+
+If you want the complete repository scan in an existing workflow, run the CLI directly:
+
+```yaml
+- name: OpenPitStop complete scan
+  run: npx openpitstop scan . --fail-on high --min-score 70
+```
+
+This exits `1` on a confirmed active finding at or above `high`, a score below `70`, or
+any failed/errored check. Potential/unproven findings never fail it; use `--fail-on new`
+to gate only findings absent from the sealed baseline. Scan exit codes are `0` passed,
+`1` gate failed, `2` usage/invalid input, `3` ledger integrity abort (precedence over a
+gate failure) and `4` internal crash. The diagnostic Markdown and sealed JSON are written
+under `.pitstop/`; upload them as an artifact if you need the evidence after the job.
+
 ## Options
 
 | Input | Default | Purpose |
 |---|---|---|
-| `score` | `60` | Minimum OpenPitStop Score to pass (`0` disables the check). |
-| `version` | `latest` | Pin the CLI, e.g. `1.11.0`, for reproducible gates. |
+| `score` | `60` | Minimum classic-gate score (`0` disables it). Ignored when a scan gate is selected. |
+| `fail-on` | empty | Run the complete scan gate and fail on confirmed findings at `critical`, `high`, `medium`, `low` (or `new` for baseline-only findings). |
+| `min-score` | empty | Run the complete scan gate and require this Engineering Quality Score (0-100). Fails closed when nothing is auditable. |
+| `reliability-runs` | `2` | Test repetitions for the complete scan gate (1-10). |
+| `version` | `latest` | Pin the CLI, e.g. `1.12.0`, for reproducible gates. |
+
+If `fail-on` or `min-score` is set, the action runs **one** `pitstop scan` gate with both
+controls and skips the separate `pitstop ci` report pass, so a full repository is not scanned
+twice. It ignores `score`. Otherwise it runs the classic `pitstop gate --score` **legacy**
+path, retained for backward compatibility; new workflows should set the `fail-on` and/or
+`min-score` inputs. Mixing the two gates is intentionally not offered: two verdicts with
+different exit-code semantics are how CI ends up believing the wrong one.
 
 ## The badge loop
 

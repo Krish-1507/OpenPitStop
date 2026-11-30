@@ -150,7 +150,14 @@ function typeOf(language: Language, root: string, languages: string[]): string {
     case "dart": return "Dart / Flutter";
     case "dotnet": return ".NET";
     case "java": return "Java / JVM";
-    default: return "Unknown project type";
+    case "php": return "PHP";
+    case "ruby": return "Ruby";
+    case "c": return "C";
+    case "cpp": return "C / C++";
+    case "kotlin": return "Kotlin / JVM";
+    case "swift": return "Swift";
+    case "other": return "Other source languages";
+    default: return languages.length > 0 && languages[0] !== "Unknown" ? languages[0] : "Unknown project type";
   }
 }
 

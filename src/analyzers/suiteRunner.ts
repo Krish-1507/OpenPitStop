@@ -73,6 +73,53 @@ function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
+/** Keep the actionable last line of runner output, not a generic guess. */
+function lastMeaningfulLine(output: string): string {
+  const lines = stripAnsi(output)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length > 0 ? lines[lines.length - 1].slice(0, 180) : "";
+}
+
+function noParseableResults(
+  framework: string,
+  result: { stdout: string; stderr: string },
+  hint = "",
+  preferred = "",
+): string {
+  const detail = preferred || lastMeaningfulLine(result.stderr) || lastMeaningfulLine(result.stdout);
+  return framework + " produced no parseable results" + hint + (detail ? ": " + detail : "");
+}
+
+/** `go test -json` hides build failures in Output events; never show raw JSON. */
+function goTestFailureDetail(result: { stdout: string; stderr: string }): string {
+  let output = "";
+  let failedBuild = "";
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text.startsWith("{")) continue;
+    try {
+      const event = JSON.parse(text) as { Output?: unknown; FailedBuild?: unknown };
+      if (typeof event.Output === "string") {
+        const lines = event.Output.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
+        for (let index = lines.length - 1; index >= 0; index -= 1) {
+          if (!/^(FAIL|PASS|ok|=== RUN|=== PAUSE|=== CONT)\b/.test(lines[index])) {
+            output = lines[index].slice(0, 180);
+            break;
+          }
+        }
+      }
+      if (typeof event.FailedBuild === "string" && event.FailedBuild) failedBuild = event.FailedBuild;
+    } catch {
+      /* not a machine event */
+    }
+  }
+  if (output) return output;
+  if (failedBuild) return "build failed for " + failedBuild;
+  return lastMeaningfulLine(result.stderr);
+}
+
 function pseudoSuite(
   framework: string,
   failed: number,
@@ -144,7 +191,7 @@ async function runGo(repo: string): Promise<SuiteRun | null> {
       passed: 0,
       failed: 0,
       durationMs,
-      unparseable: "go test produced no parseable results",
+      unparseable: noParseableResults("go test", r, "", goTestFailureDetail(r)),
     };
   }
   return { framework: "go test", tests, total: tests.length, passed, failed, durationMs };
@@ -199,7 +246,11 @@ async function runCargo(repo: string): Promise<SuiteRun | null> {
       passed: 0,
       failed: 0,
       durationMs,
-      unparseable: "cargo test produced no parseable results (--format json needs Rust >= 1.70)",
+      unparseable: noParseableResults(
+        "cargo test",
+        r,
+        " (--format json needs Rust >= 1.70)",
+      ),
     };
   }
   return { framework: "cargo test", tests, total: tests.length, passed, failed, durationMs };
@@ -258,7 +309,7 @@ async function runFlutter(repo: string): Promise<SuiteRun | null> {
       passed: 0,
       failed: 0,
       durationMs,
-      unparseable: "flutter test produced no parseable results",
+      unparseable: noParseableResults("flutter test", r),
     };
   }
   return { framework: "flutter test", tests, total: tests.length, passed, failed, durationMs };

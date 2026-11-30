@@ -1,8 +1,9 @@
 # OpenPitStop: engineering assessment and product direction
 
-Reviewed **2026-11-26** against the 1.11.0 release, with the 1.10.0 review of 2026-09-25 kept below.
-This is a code review and primary-source capability comparison, not a head-to-head
-detection benchmark. No production application was attacked during the review.
+Reviewed **2026-11-30** against the 1.12.0 release, with the 1.11.0 review of 2026-11-26
+and the 1.10.0 review of 2026-09-25 kept below. This is a code review and primary-source
+capability comparison, not a head-to-head detection benchmark. No production application
+was attacked during the review.
 
 ## The product worth building
 
@@ -16,6 +17,21 @@ The strongest promise is **“make every change reviewable and every verdict exp
 not testable promises. Detection coverage, execution boundaries and evidence freshness are
 where the project should earn trust. More command names or stronger adjectives will not
 substitute for those guarantees.
+
+## What 1.12.0 changes
+
+The release makes the complete claim testable and closes adoption gaps named in the
+2026-11-30 reality check. It does not make the analyzer semantically complete.
+
+| Area | Shipped | Evidence and limits |
+|---|---|---|
+| Complete scan | `pitstop scan` runs all analyzers, the deep audit and typecheck/lint, then prints one pass/fail/attention matrix and both scores | A skipped check is never passed. Empty repositories are **not scored**, and an unavailable audit becomes a visible errored row. |
+| CI gate | `--fail-on <severity>` and `--min-score <n>` exit `1` on a threshold breach or any failed/errored check; the gate is stored in sealed JSON and the Markdown report | Opt-in only. Minimum score fails closed when no source can be audited. Exit `2` remains the ledger integrity abort. |
+| Monorepos | Workspace declarations are read from `package.json`, `pnpm-workspace.yaml`, `lerna.json`, `rush.json` and conventional Nx roots; workspace test scripts run through one recursive command | No dependency installation, no guessing of package scripts. Yarn Classic and Berry use different commands. |
+| Custom builds | Root Make, CMake, Bazel, Maven, Gradle, Cargo, Go, SwiftPM, Flutter, Meson, Just, Task, Mix, Nix, Composer, Bundler and .NET markers are reported; conservative defaults are executable | Configure/install-dependent systems are reported without a guessed command. Nested build files may still be missed. |
+| Language honesty | Generic languages keep lexical detection and are labelled `semantic: lexical`; JS/TS and Python retain parser-backed paths | Lexical coverage is not semantic parity and is never presented as such. |
+| Update path | `pitstop update`, `--check` and `pitstop-update` check npm, install the latest release and verify the installed version | The exact up-to-date sentence is covered by tests. Publishing is still a separate release action. |
+| Repository surface | Every GIF was removed; the README links a compressed 90-second launch video and adds a blunt reality-check section | Demo media is onboarding, not field evidence. The video is stored under GitHub's 100 MB limit. |
 
 ## What 1.11.0 changes
 
@@ -37,7 +53,7 @@ remaining authority, execution and coverage gaps.
 | Area | Source | Role and limits |
 |---|---|---|
 | Entry and routing | `src/cli.ts`, `src/intent.ts`, `src/commands/ask.ts` | Commander command dispatch; deterministic phrase matching and structured argv execution |
-| Repository context | `src/understand/index.ts` | Languages, tools, scripts, entry points, modules, CI, ownership and architecture configuration; structural discovery rather than semantic comprehension |
+| Repository context | `src/understand/index.ts`, `src/projectShape.ts` | Languages, tools, scripts, workspaces, build-system markers, entry points, modules, CI, ownership and architecture configuration; structural discovery rather than semantic comprehension |
 | Plan and policy | `src/verify/plan.ts`, `src/verify/architecture.ts` | Sealed expected paths, import rules, protected paths and diff checks; policy enforcement at verification time |
 | Measurement | `src/analyzers/`, `src/report/score.ts` | Built-in heuristics plus installed external tools; weighted score over available categories |
 | Security | `src/pen/`, `src/analyzers/ledger/`, `src/sandbox/`, `templates/pen/` | Pattern detection, local dynamic probes, payment scenarios and repro/patch generation |

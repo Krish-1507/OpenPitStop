@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { commandExists, detectLanguage, dirSize, safeExecAsync } from "./util.js";
+import { discoverBuildSystems, genericBuildCommand } from "../projectShape.js";
 import type { PerfResult } from "./types.js";
 
 export async function analyzePerf(repo: string): Promise<PerfResult> {
@@ -10,6 +11,8 @@ export async function analyzePerf(repo: string): Promise<PerfResult> {
   if (lang === "rust") return nativePerf(repo, "cargo", ["build"], null);
   if (lang === "dart") return nativePerf(repo, "flutter", ["build", "web"], "build/web");
   if (lang === "dotnet") return nativePerf(repo, "dotnet", ["build"], "bin");
+  if (lang === "swift") return nativePerf(repo, "swift", ["build"], ".build");
+  if (lang === "c" || lang === "cpp" || lang === "other") return genericPerf(repo);
   if (lang === "java") {
     if (fs.existsSync(path.join(repo, "pom.xml"))) {
       return nativePerf(repo, "mvn", ["package", "-DskipTests"], "target");
@@ -19,6 +22,24 @@ export async function analyzePerf(repo: string): Promise<PerfResult> {
     return { status: "skipped", note: "no java build tool found (mvn or gradle)" };
   }
   return { status: "skipped", note: "no build command for this language" };
+}
+
+/** C/C++ and generic-language repos commonly build through Make, Bazel, Just or Task. */
+async function genericPerf(repo: string): Promise<PerfResult> {
+  const build = genericBuildCommand(repo);
+  if (!build) {
+    const systems = discoverBuildSystems(repo);
+    return {
+      status: "skipped",
+      note: systems.length > 0
+        ? `build system detected (${systems.map((system) => system.label).join(", ")}); no safe default command — configure one explicitly`
+        : "no build command detected",
+    };
+  }
+  if (!commandExists(build.cmd) && !path.isAbsolute(build.cmd)) {
+    return { status: "skipped", note: `${build.cmd} not found on PATH (detected ${build.label})` };
+  }
+  return nativePerf(repo, build.cmd, build.args, build.sizeDir);
 }
 
 function gradleCmd(repo: string): string | null {
@@ -75,7 +96,13 @@ async function jsPerf(repo: string): Promise<PerfResult> {
   }
   const buildScript = pkg.scripts?.build;
   if (!buildScript) {
-    return { status: "skipped", note: "no build script" };
+    const workspaces = discoverBuildSystems(repo).filter((system) => system.id === "node-workspaces");
+    return {
+      status: "skipped",
+      note: workspaces.length > 0
+        ? "no root build script; workspace builds are declared — run them explicitly or add a root build script"
+        : "no build script",
+    };
   }
 
   const start = performance.now();

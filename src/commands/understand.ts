@@ -26,6 +26,14 @@ export const understand = new Command("understand")
           `${chalk.bold("language:")} ${u.primaryLanguage}${u.languages.length > 1 ? chalk.dim(` (+${u.languages.slice(1).join(", ")})`) : ""}`,
           `${chalk.bold("frameworks:")} ${u.frameworks.length ? u.frameworks.join(", ") : chalk.dim("none detected")}`,
           `${chalk.bold("package manager:")} ${u.packageManager}`,
+          `${chalk.bold("workspaces:")} ${
+            u.workspaces
+              ? `${u.workspaces.manager}, ${u.workspaces.packages.length} package(s) — ${u.workspaces.patterns.join(", ")}${u.workspaces.truncated ? chalk.yellow(" (truncated; package list incomplete)") : ""}`
+              : chalk.dim("none declared")
+          }`,
+          `${chalk.bold("build systems:")} ${
+            u.buildSystems?.length ? u.buildSystems.map((system) => system.label).join(", ") : chalk.dim("none detected")
+          }`,
           `${chalk.bold("verification commands:")}`,
           ...Object.entries(u.verificationCommands).map(([k, v]) => `  ${k.padEnd(11)} ${chalk.cyan(v!)}`),
           `${chalk.bold("test layers:")} ${u.testLayers.map((l) => l.layer).join(", ") || chalk.dim("none discovered")}`,

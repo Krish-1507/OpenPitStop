@@ -137,13 +137,14 @@ the closest match. Never run the full scan just to decide:
 
 | The ask is about… | Run this | And |
 |---|---|---|
-| app security / vulnerabilities / "is my app hackable" / "check the security" | `!npx openpitstop pen` (add `--fix` only if they asked you to fix) | report proven/indicated/unproven verdicts honestly |
+| app security / vulnerabilities / "is my app hackable" / "check the security" | `!npx openpitstop scan` for the complete repository sweep (security, tests and deep audit); use `!npx openpitstop pen` when they need a live, proven exploit check (add `--fix` only if they asked you to fix) | report proven/indicated/unproven verdicts honestly |
 | tests, flakiness, coverage, a failing suite | `!npx openpitstop scan` | read the Tests + Reliability lines; no fixes unless asked |
 | "run my tests" / unit tests / integration tests / e2e / the test pyramid / "are my tests passing?" | `!npx openpitstop test` (add `--unit`/`--integration`/`--e2e` if they named one layer) | print the boxed pyramid verbatim; if a layer failed, list the failing tests and offer to fix them (confirmation pause first) |
 | the last commit / whether an agent cheated / "verify my agent's work" | `!npx openpitstop integrity` | print the boxed verdict verbatim and stop |
 | one finding id | `!npx openpitstop inspect <id>` (or `repro <id>` if they want a regression test) | only that finding |
 | one file or route | a scoped `!npx openpitstop scan` / `inspect` on the relevant finding | only that area |
 | overall repo quality / health | `!npx openpitstop scan` | show the box and stop (no fixes unless asked) |
+| whole-codebase engineering quality / architecture / hardcoding / unnecessary operations / "audit this repo" | `!npx openpitstop audit` (add `--mode quick` for a fast pass; `--fix-plan` only if they asked for patches); use `!npx openpitstop scan` when they want every check too | print the score with its coverage, confidence and limits; do not present potential or unproven findings as confirmed bugs, and state that non-JS/Python languages get lexical coverage only, with no AST or call graph |
 | one category (duplication, circular imports, secrets…) | `!npx openpitstop scan` | read only that category's lines |
 | language support / "what can it actually parse" | `!npx openpitstop languages` | print the support levels and parser limits verbatim |
 | endpoints, routes, attack surface, modules, architecture | `!npx openpitstop map` | routes and path labels are leads, not proof of reachability |

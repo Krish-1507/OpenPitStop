@@ -2,6 +2,130 @@
 
 All notable changes to this project are documented here.
 
+## [1.12.0] - 2026-11-30
+
+### Added
+
+- `pitstop scan` is now the complete repository sweep: existing analyzers, dependency graph,
+  security, duplication, tests, reliability, accessibility, DevEx, typecheck, lint, and the
+  deep engineering-quality audit in one run. It prints a pass/fail/attention check matrix and
+  writes sealed JSON plus a readable `.pitstop/scan-latest.md`; `--report`, `--json` and
+  `--reuse` are available. Analyzer or audit failures become visible checks, never a silent
+  pass or a crashed scan.
+- `pitstop scan --fail-on <severity>` and `--min-score <0-100>` turn the complete scan into
+  an opt-in CI gate. It exits `1` on an active finding at or above the threshold, a score
+  below the minimum, or any failed/errored check, and fails closed when no source can be
+  audited. The gate is stored in sealed JSON and shown in `.pitstop/scan-latest.md`.
+- Monorepo and custom-build awareness. Declared npm, pnpm, Yarn (Classic and Berry) and Bun
+  workspaces are discovered, and workspace test scripts run through one recursive command.
+  Root Make, CMake, Bazel, Maven, Gradle, Cargo, Go, SwiftPM, Flutter, Meson, Just, Task,
+  Mix, Nix, Composer, Bundler and .NET markers are reported; only conservative defaults run.
+- Node's built-in test runner is detected from a `node ... --test` package script, so a repo
+  using `node:test` gets measured test counts and reliability runs instead of "no framework".
+- Universal source-language audit coverage. JavaScript/TypeScript uses Babel. Python uses an
+  indentation-aware lexical index in the audit; only the `languages` structural map runs the
+  standard-library AST in an isolated interpreter. Every other recognized source language is
+  indexed lexically for comment/string/number shapes, hardcoded URLs and paths, repeated magic
+  numbers and long lines. Coverage labels those `semantic: "lexical"` and explicitly states that
+  no AST, call graph, route graph or language-specific semantics exist. Known adapters keep
+  their real language label.
+- Natural language at the top level: `pitstop find vulnerabilities`, `pitstop scan everything`
+  and `pitstop audit engineering quality` route through a fixed local argv builder. Unknown
+  phrases become `ask` only when the intent router recognizes them; shell text is never run.
+- `pitstop update` and the standalone `pitstop-update` binary check the npm registry, update
+  the detected global or local installation (npx gets explicit guidance), verify the installed
+  version, and print exactly `You're up to date with OpenPitStop!!` when current. `--check`,
+  `--json`, `--force`, `--dry-run`, `--tag` and `--registry` are supported.
+- `pitstop audit`: a whole-repository Deep Codebase Intelligence review that runs beside
+  the five existing phases rather than replacing them. It builds a cached repository index,
+  measures correctness, maintainability, architecture, performance, readability, type safety,
+  security and testing, predicts risks with assumptions and confidence, and emits a sealed
+  15-section Markdown/JSON report.
+- `--mode quick|deep|full`: bounded, disclosed passes. Quick skips security, churn and full
+  analyzers; full adds the existing security, test, reliability and build/perf analyzers.
+- A traceable Engineering Quality Score: fixed category weights, severity/confirmation/
+  confidence factors, per-category diminishing returns, a disclosed severity cap, and a
+  `score.deductions` entry for every point. Unmeasured categories are excluded and the
+  remaining weights are re-normalised.
+- Stable finding fingerprints and a `new` / `existing` / `resolved` / `suppressed` lifecycle
+  against a sealed baseline; a finding without a symbol is anchored to its measured text, so
+  inserting an unrelated line does not make it look resolved and then regressed; `--fail-on`
+  for CI; scoped local suppressions with expiry.
+- `--fix-plan` writes a sealed, line-checked plan of deterministic patches. `--apply --yes`
+  runs it in a separate git worktree, verifies the plan digest and exact line content, runs
+  repository verification commands, re-audits and reports the after score plus resolved/
+  regression deltas only when the sealed baseline and the deep re-audit are comparable
+  complete all-category views. Without `--yes` it refuses; the source tree is never edited
+  and nothing is committed.
+- A dedicated evaluation suite (`pitstop audit . --eval`) with eight scenarios, positive
+  expectations and negative controls; it checks recall, precision, score bounds, coverage
+  disclosure, all 15 sections, evidence completeness, deduplication, score traceability and
+  determinism.
+- `test/audit.test.ts`, `test/auditEval.test.ts`, `test/scanComplete.test.ts`,
+  `test/update.test.ts` and [the audit guide](docs/audit.md).
+- The audit score confidence now accounts for unreadable files/directories, budget skips,
+  security fallback and truncated duplication, not only parser and language gaps.
+
+### Changed
+
+- Removed every GIF asset and README GIF embed. The README now links a compressed
+  90-second `Launch Video.mp4` before the quickstart and adds a blunt maturity and
+  limits section instead of implying field validation.
+- The audit index ignores dot-directories, preventing self-scans of `.tmp-dist`, `.pitstop`
+  and editor state. It no longer special-cases this project's `bench`, `templates` or
+  `demo-repo` fixture names, so user code under those ordinary directories is audited.
+- Scope paths must resolve inside the repository; outside paths are rejected.
+- JavaScript/TypeScript `any` counting now includes parameter and return annotations, not
+  only expressions in the function body.
+- Binding-use analysis counts type references in signatures, local exports, named
+  re-exports, and used namespace imports; an `export *` target is treated as potentially
+  reachable instead of every export being called unused. A regex `.test()` call is no
+  longer mistaken for a test declaration, and an Array `find()` is no longer mistaken for
+  a database call.
+- The score section states that only displayed findings deduct points when a run is
+  bounded, and per-rule cap warnings report how many findings were actually shown after
+  the global budget rather than the pre-budget count.
+- The report records the requested scope and effective file budget and repeats both in its
+  reproduce command, so a scoped or budget-limited result is not mistaken for a full run.
+- Structured evidence details and security descriptions are redacted like excerpts; security
+  findings from files outside the indexed scope or budget are discarded, and a failed
+  security analyzer removes security from the score instead of scoring it clean.
+- Fix application rejects protected/symlinked targets, skips verification when nothing
+  applied, carries suppressions/boundaries into the worktree, and does not invent regression
+  deltas without a complete sealed baseline.
+- The shared seal is now `pitstop-canonical-sha256-v2`: it includes nested finding and risk
+  `evidence`, closing the gap a top-level-only digest left. Audit reports also keep an
+  independent `contentDigest`. Older `-v1` reports remain readable with the nested-evidence
+  limitation stated. Fix-plan creation refuses a report whose seal or content digest does not
+  verify.
+- Credential redaction covers quoted values, authorization schemes and env-style secret
+  labels; a failed full analyzer or missing full stack marks the run incomplete instead of
+  claiming a whole-repository view.
+- External command capture retries through temporary file descriptors when a restricted
+  environment cannot create stdout/stderr pipes; this keeps full analyzers and fix-plan
+  verification usable in sandboxes without changing the normal pipe path.
+- The global finding budget reserves one finding per affected category before ranking the
+  rest, so a noisy category cannot consume the budget and leave another category reported as
+  a clean 100/100.
+
+### Honest limits
+
+- Static analysis, not runtime proof. Confirmed means the pattern is present, not that users
+  are affected; potential and unproven findings are labelled separately.
+- The audit never runs Python AST analysis: Python is indentation-aware but lexical, with no
+  call graph or route graph. Only `pitstop languages` uses the standard-library AST (and only
+  when a working interpreter is present). Other languages are detected and disclosed as
+  `semantic: lexical`, never counted as semantically understood or clean.
+- Security is pattern-based; there is no taint analysis, penetration test or dependency
+  audit in this command.
+- The score is sensitive to repository size, scope and the file budget. The report always
+  prints coverage, confidence and limits beside it.
+- The bundled evaluation fixtures are written by the same project as the rules; they are a
+  regression suite, not an independent benchmark.
+- Fix application starts its isolated worktree from `HEAD`; uncommitted source changes are
+  not copied, so a plan made against a dirty tree can skip lines rather than guess.
+
+
 ## [1.11.0] - 2026-11-26
 
 One release for the five phases built on `1.10.0`: first-run and trust, the language and
@@ -766,14 +890,9 @@ Guardian CLI — and the entire first-run experience is now zero-friction.
 
 ### Added
 
-- **README demo GIF + video.** `docs/media/pitstop-demo.gif` (780px, ~34 s)
-  and `docs/media/pitstop-demo.mp4` (1080p, ~34 s) — the cheat-catch demo
-  captured from the tool's real output (npm-install dead time trimmed), now
-  embedded in the README's "See it in 90 seconds" section.
-- **README feature tour.** Eleven per-feature GIFs
-  (`docs/media/pitstop-{scan,verify,trends,inspect,repro,pen,report,share,honesty,try,watch}.gif`)
-  captured from real command output, each embedded in its own "Feature tour"
-  section with a one-line caption.
+- **README demo media (historical).** Early 0.9 demo videos and per-feature
+  recordings were captured from real command output. Those GIF assets were
+  removed in 1.12 and replaced by the current launch video.
 - **Cross-stack support (Go, Rust, Dart, .NET, Java).** `detectLanguage` now recognizes
   go.mod / Cargo.toml / pubspec.yaml / .csproj / pom.xml / build.gradle repos, and every
   analyzer that was Node/Python-only now has a real path for the new stacks:

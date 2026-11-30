@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { commandExists } from "../analyzers/util.js";
+import { genericBuildCommand } from "../projectShape.js";
 import { adapterFor, languageDisplayName } from "./adapters.js";
 import { discoverLanguages, LANGUAGE_FILE_LIMIT, sourceFiles } from "./discovery.js";
 import { babelParser } from "./parsers/babelJs.js";
@@ -119,20 +120,25 @@ function supportFor(
             ? `${failed.length} file(s) could not be parsed: ${failed[0].note ?? "unknown error"}`
             : "no source file selected",
       }
-    : { status: "unavailable" as const, note: "no structural parser for this language" };
+    : { status: "unavailable" as const, note: language === "other"
+      ? "generic lexical audit only; no AST, call graph or structural parser"
+      : "no structural parser for this language" };
 
-  const analysisStatus = parsed.length > 0 && adapter?.analysis.staticSecurity ? "available" as const
-    : heuristics.length > 0 ? "partial" as const
-      : "unavailable" as const;
+  const analysisStatus = language === "other" ? "partial" as const
+    : parsed.length > 0 && adapter?.analysis.staticSecurity ? "available" as const
+      : heuristics.length > 0 ? "partial" as const
+        : "unavailable" as const;
   const level = analysisStatus === "available"
     ? "analyzed" as const
     : parsed.length > 0 ? "parsed" as const : "detected" as const;
   const treeSitter = tools.find((tool) => tool.tool === "tree-sitter");
-  const analysisNote = analysisStatus === "available"
-    ? "offline static security is available; dependency audit depends on manifests and installed tools"
-    : analysisStatus === "partial"
-      ? `parser unavailable; ${heuristics.length} file(s) are heuristic leads only`
-      : "no source analysis was possible";
+  const analysisNote = language === "other"
+    ? "pitstop audit indexes these files with generic lexical rules; no AST or call graph is claimed"
+    : analysisStatus === "available"
+      ? "offline static security is available; dependency audit depends on manifests and installed tools"
+      : analysisStatus === "partial"
+        ? `parser unavailable; ${heuristics.length} file(s) are heuristic leads only`
+        : "no source analysis was possible";
 
   return {
     id: language,
@@ -211,7 +217,9 @@ function buildCommands(repo: string, language: Language): string[] {
     const pkg = readPackage(repo);
     return typeof pkg?.scripts?.build === "string" ? [`${packageManager(repo)} run build`] : [];
   }
-  return adapter.build && commandExists(adapter.build.binary) ? [`${adapter.build.command} ${adapter.build.args.join(" ")}`] : [];
+  if (adapter.build && commandExists(adapter.build.binary)) return [`${adapter.build.command} ${adapter.build.args.join(" ")}`];
+  const custom = genericBuildCommand(repo);
+  return custom ? [custom.label] : [];
 }
 
 const FRAMEWORK_DEPS: Record<string, string> = {

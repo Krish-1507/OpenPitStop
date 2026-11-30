@@ -15,7 +15,7 @@ export interface ScanCache {
   inputs: string;
   snapshot: RepoSnapshot;
 }
-export interface ScanCacheOptions { reliabilityRuns?: number; ledger?: boolean }
+export interface ScanCacheOptions { reliabilityRuns?: number; ledger?: boolean; complete?: boolean }
 
 /** Hash content, paths and file modes, including dot-directories and deletions.
  * Unreadable/oversized files or symlinks disable reuse; never guess that they are unchanged.
@@ -28,7 +28,7 @@ export function snapshotRepo(repo: string): RepoSnapshot | null {
   try {
     const walk = (dir: string): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (SKIP.has(entry.name) || REPORT.test(entry.name)) continue;
+        if (SKIP.has(entry.name) || entry.name.startsWith("pytest-cache-files-") || REPORT.test(entry.name)) continue;
         const file = path.join(dir, entry.name);
         if (entry.isSymbolicLink()) throw new Error("symlink outside snapshot boundary");
         if (entry.isDirectory()) { walk(file); continue; }
@@ -55,7 +55,7 @@ export function scanInputs(opts: ScanCacheOptions = {}, repo = process.cwd()): s
   try { suppressions = fs.readFileSync(path.join(repo, ".pitstop", "suppressions.json"), "utf8"); } catch { /* no dismissals configured */ }
   return digestOf({ schema: 1, version, node: process.version, platform: process.platform,
     suppressions: createHash("sha256").update(suppressions).digest("hex"),
-    reliabilityRuns: opts.reliabilityRuns ?? 2, ledger: opts.ledger ?? false,
+    reliabilityRuns: opts.reliabilityRuns ?? 2, ledger: opts.ledger ?? false, complete: opts.complete ?? false,
     semgrep: process.env.PITSTOP_SEMGREP_CONFIG ?? "", semgrepBin: process.env.PITSTOP_SEMGREP ?? "",
     path: process.env.PATH ?? "", nodeEnv: process.env.NODE_ENV ?? "" });
 }
@@ -66,6 +66,9 @@ export function checkScanReuse(repo: string, opts: ScanCacheOptions = {}): { sca
     if (checkEvidence(scan).status !== "verified") return { reason: "baseline evidence is missing or modified" };
     if (scan.mode === "try") return { reason: "quick preview is not a full scan" };
     if (opts.ledger || scan.ledger) return { reason: "live payment checks must run again" };
+    if (opts.complete && (!scan.audit || !Array.isArray(scan.checks))) {
+      return { reason: "baseline predates the complete audit/check matrix; run a full scan once" };
+    }
     const cache = scan.cache;
     if (!cache || cache.schema !== 1) return { reason: "baseline has no content snapshot; run a full scan once" };
     const age = Date.now() - Date.parse(scan.timestamp);

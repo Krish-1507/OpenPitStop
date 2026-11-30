@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { commandExists, detectLanguage, safeExecAsync } from "./util.js";
 import { nonJsToolchainPresent, runNonJsSuite } from "./suiteRunner.js";
+import { isNodeTestScript, nodeTestResult, parseNodeTestSummary } from "./nodeTest.js";
 import type { TestsResult } from "./types.js";
 
 export async function analyzeTests(repo: string): Promise<TestsResult> {
@@ -82,6 +83,7 @@ export async function analyzeTests(repo: string): Promise<TestsResult> {
   const hasBin = (name: string) =>
     commandExists(name) || fs.existsSync(path.join(repo, "node_modules", ".bin", name));
 
+  if (isNodeTestScript(pkg)) return runNodeTest(repo);
   if (hasJest && hasBin("jest")) {
     return runJest(repo);
   }
@@ -89,6 +91,25 @@ export async function analyzeTests(repo: string): Promise<TestsResult> {
     return runVitest(repo);
   }
   return empty;
+}
+
+async function runNodeTest(repo: string): Promise<TestsResult> {
+  const start = performance.now();
+  const run = await safeExecAsync("npm", ["test"], repo, 300000);
+  const durationMs = Math.round(performance.now() - start);
+  const summary = parseNodeTestSummary(run.stdout);
+  if (!summary) {
+    return {
+      status: "error",
+      framework: "node:test",
+      note: "node:test produced no test summary",
+      total: 0,
+      passed: 0,
+      failed: 0,
+      durationMs,
+    };
+  }
+  return nodeTestResult(summary, durationMs);
 }
 
 function jestCommand(repo: string): { cmd: string; args: string[] } {

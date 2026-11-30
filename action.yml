@@ -12,14 +12,31 @@ branding:
 inputs:
   score:
     description: >-
-      Minimum OpenPitStop Score required to pass the gate (0 disables the
-      score check). Defaults to the CLI default of 60.
+      Legacy classic-gate score (0 disables it). Prefer fail-on/min-score; the
+      classic gate remains only for backward compatibility and is ignored when
+      either complete-scan input is set.
     required: false
     default: "60"
+  fail-on:
+    description: >-
+      Severity threshold for a complete scan gate (critical, high, medium, low
+      or new). When set, runs `pitstop scan --fail-on` instead of the classic gate.
+    required: false
+    default: ""
+  min-score:
+    description: >-
+      Minimum Engineering Quality Score for a complete scan gate (0-100). When
+      set, runs `pitstop scan --min-score` instead of the classic gate.
+    required: false
+    default: ""
+  reliability-runs:
+    description: Test-suite repetitions used by the complete scan gate (1-10).
+    required: false
+    default: "2"
   version:
     description: >-
       Version of the openpitstop CLI to run. Defaults to 'latest'; pin for
-      reproducible gates (e.g. '1.1.0').
+      reproducible gates (e.g. '1.12.0').
     required: false
     default: latest
 
@@ -28,23 +45,53 @@ runs:
   steps:
     - name: Run pitstop ci (report)
       id: pitstop-ci
+      # The complete scan already produces the same evidence; do not run two
+      # full repository passes when a scan gate is selected.
+      if: inputs.fail-on == '' && inputs.min-score == ''
       shell: bash
       continue-on-error: true
+      env:
+        PITSTOP_VERSION: ${{ inputs.version }}
       run: |
         set +e
-        npx --yes openpitstop@${{ inputs.version }} ci > "$RUNNER_TEMP/pitstop-ci.md" 2> "$RUNNER_TEMP/pitstop-ci.err"
+        npx --yes "openpitstop@$PITSTOP_VERSION" ci > "$RUNNER_TEMP/pitstop-ci.md" 2> "$RUNNER_TEMP/pitstop-ci.err"
         code=$?
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         if [ -s "$RUNNER_TEMP/pitstop-ci.err" ]; then cat "$RUNNER_TEMP/pitstop-ci.err" >&2; fi
         exit 0
 
-    - name: Run pitstop gate (verdict)
+    - name: Run pitstop gate (classic verdict)
       id: pitstop-gate
+      if: inputs.fail-on == '' && inputs.min-score == ''
       shell: bash
       continue-on-error: true
+      env:
+        PITSTOP_VERSION: ${{ inputs.version }}
+        PITSTOP_SCORE: ${{ inputs.score }}
       run: |
         set +e
-        npx --yes openpitstop@${{ inputs.version }} gate --score "${{ inputs.score }}" --json > "$RUNNER_TEMP/pitstop-gate.json" 2> "$RUNNER_TEMP/pitstop-gate.err"
+        npx --yes "openpitstop@$PITSTOP_VERSION" gate --score "$PITSTOP_SCORE" --json > "$RUNNER_TEMP/pitstop-gate.json" 2> "$RUNNER_TEMP/pitstop-gate.err"
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -s "$RUNNER_TEMP/pitstop-gate.err" ]; then cat "$RUNNER_TEMP/pitstop-gate.err" >&2; fi
+        exit 0
+
+    - name: Run pitstop scan gate (complete verdict)
+      id: pitstop-scan-gate
+      if: inputs.fail-on != '' || inputs.min-score != ''
+      shell: bash
+      continue-on-error: true
+      env:
+        PITSTOP_VERSION: ${{ inputs.version }}
+        PITSTOP_FAIL_ON: ${{ inputs.fail-on }}
+        PITSTOP_MIN_SCORE: ${{ inputs.min-score }}
+        PITSTOP_RELIABILITY_RUNS: ${{ inputs.reliability-runs }}
+      run: |
+        set +e
+        args=(scan . --reliability-runs "$PITSTOP_RELIABILITY_RUNS" --json)
+        if [ -n "$PITSTOP_FAIL_ON" ]; then args+=(--fail-on "$PITSTOP_FAIL_ON"); fi
+        if [ -n "$PITSTOP_MIN_SCORE" ]; then args+=(--min-score "$PITSTOP_MIN_SCORE"); fi
+        npx --yes "openpitstop@$PITSTOP_VERSION" "${args[@]}" > "$RUNNER_TEMP/pitstop-gate.json" 2> "$RUNNER_TEMP/pitstop-gate.err"
         code=$?
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
         if [ -s "$RUNNER_TEMP/pitstop-gate.err" ]; then cat "$RUNNER_TEMP/pitstop-gate.err" >&2; fi
@@ -52,6 +99,11 @@ runs:
 
     - name: Compose gate comment
       shell: bash
+      env:
+        # Carry the process exit code, not only the JSON verdict: a ledger abort
+        # exits 3 and the scan payload still contains a gate object.
+        PITSTOP_CLASSIC_EXIT: ${{ steps.pitstop-gate.outputs.exit-code }}
+        PITSTOP_SCAN_EXIT: ${{ steps.pitstop-scan-gate.outputs.exit-code }}
       run: |
         set -e
         {
@@ -60,19 +112,48 @@ runs:
           echo ""
           gj="$RUNNER_TEMP/pitstop-gate.json"
           if [ -s "$gj" ] && jq -e . "$gj" > /dev/null 2>&1; then
-            ex=$(jq -r '.exitCode // "?"' "$gj")
-            sc=$(jq -r '.score // "-"' "$gj")
-            gr=$(jq -r '.grade // "-"' "$gj")
-            iv=$(jq -r '.integrity // "-"' "$gj")
-            case "$ex" in
-              0) v="**PASS** — safe to merge";;
-              1) v="**FAIL** — needs a human review";;
-              2) v="**CONFIRMED_CHEAT — blocked**";;
-              *) v="no verdict";;
+            sg=0
+            ex="${PITSTOP_SCAN_EXIT:-${PITSTOP_CLASSIC_EXIT:-}}"
+            if jq -e '.gate' "$gj" > /dev/null 2>&1; then
+              sg=1
+              if [ -z "$ex" ]; then ex=$(jq -r '.gate.exitCode // "?"' "$gj"); fi
+              sc=$(jq -r 'if (.audit.score.overall | type) == "number" then .audit.score.overall else "not scored" end' "$gj")
+              gr=$(jq -r 'if (.audit.score.overall | type) == "number" then .audit.score.band else "-" end' "$gj")
+              iv="scan gate"
+              reasons=$(jq -r '(.gate.reasons // []) | join("; ")' "$gj")
+            else
+              if [ -z "$ex" ]; then ex=$(jq -r '.exitCode // "?"' "$gj"); fi
+              sc=$(jq -r '.score // "-"' "$gj")
+              gr=$(jq -r '.grade // "-"' "$gj")
+              iv=$(jq -r '.integrity // "-"' "$gj")
+              reasons=$(jq -r '(.reasons // []) | join("; ")' "$gj")
+            fi
+            case "$ex:$sg" in
+              0:*) v="**PASS** — safe to merge";;
+              1:*) v="**FAIL** — needs a human review";;
+              2:0) v="**CONFIRMED_CHEAT — blocked**";;
+              2:1) v="**FAIL** — invalid scan input (exit 2)";;
+              3:*) v="**FAIL** — ledger/capability check failed";;
+              4:*) v="**FAIL** — internal error (exit 4)";;
+              *) v="**NO VERDICT** — the gate did not finish";;
             esac
             echo "$v"
             echo ""
-            echo "- OpenPitStop Score: **${sc}/100 (${gr})** · Integrity: **${iv}** · Gate exit code: \`${ex}\`"
+            if [ "$sc" = "not scored" ]; then
+              echo "- OpenPitStop Score: **not scored** · Integrity: **${iv}** · Gate exit code: \`${ex}\`"
+            else
+              echo "- OpenPitStop Score: **${sc}/100 (${gr})** · Integrity: **${iv}** · Gate exit code: \`${ex}\`"
+            fi
+            if [ -n "$reasons" ] && [ "$reasons" != "null" ]; then
+              echo "- Reasons: ${reasons}"
+            fi
+            matrix=$(jq -r 'if (.checks | type) == "array" then .checks[] | "| \(.label) | \(.status) | \(.summary // "") |" else empty end' "$gj")
+            if [ -n "$matrix" ]; then
+              echo ""
+              echo "| Check | Status | Detail |"
+              echo "| --- | --- | --- |"
+              echo "$matrix"
+            fi
             echo ""
           else
             echo "**No verdict** — this repo has no OpenPitStop baseline yet. Run the"
@@ -126,6 +207,7 @@ runs:
       shell: bash
       run: |
         code="${{ steps.pitstop-gate.outputs.exit-code }}"
+        if [ -z "$code" ]; then code="${{ steps.pitstop-scan-gate.outputs.exit-code }}"; fi
         if [ -n "$code" ] && [ "$code" != "0" ] && [ "$code" != "" ]; then
           gj="$RUNNER_TEMP/pitstop-gate.json"
           if [ -s "$gj" ] && grep -q 'no baseline' "$gj"; then
