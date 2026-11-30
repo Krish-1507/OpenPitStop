@@ -18,7 +18,7 @@ import { computeScore, type ScoreResult } from "../report/score.js";
 import { createSpinner } from "../ui/spinner.js";
 import { seal } from "../evidence.js";
 import { applySuppressions } from "../findings/suppressions.js";
-import type { ScanCheck, ScanCheckStatus, ScanGate, ScanResult } from "../analyzers/types.js";
+import type { ScanCheck, ScanCheckStatus, ScanGate, ScanGateFailOn, ScanResult } from "../analyzers/types.js";
 import { SEVERITY_ORDER, type AuditReport, type FindingSeverity } from "../audit/types.js";
 import type { StackLayerResult, StackResult } from "../verify/stack.js";
 
@@ -296,13 +296,12 @@ export function renderBox(r: ScanResult): string {
 
   if (r.audit) {
     const audit = r.audit;
-    const paint =
-      audit.score.overall >= 80 ? chalk.green : audit.score.overall >= 70 ? chalk.yellow : chalk.red;
     const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
     lines.push("");
-    if (audit.coverage.sourceFiles === 0) {
+    if (!audit.score.scored || audit.score.overall === null) {
       lines.push(`${label("Engineering Quality")}: ${chalk.dim("not scored — no auditable source files")}`);
     } else {
+      const paint = audit.score.overall >= 80 ? chalk.green : audit.score.overall >= 70 ? chalk.yellow : chalk.red;
       lines.push(
         `${label("Engineering Quality")}: ${paint.bold(`${audit.score.overall}/100 (${auditGrade(audit.score.overall)})`)} · confidence ${audit.score.confidence} ${audit.score.band} · ${active.length} active finding(s)`,
       );
@@ -370,17 +369,53 @@ export function reuseScan(repo: string, opts: RunScanOptions = {}): ScanResult |
  * live scan-latest.json, both sealed with the evidence signature (`pitstop
  * verify`/`gate` check it and flag any post-write editing as tampering).
  */
-export function persistScan(repo: string, result: ScanResult): { file: string } {
+export interface PersistScanOptions {
+  /** Refresh scan-latest.json only; do not create a new history artifact. */
+  latestOnly?: boolean;
+  /** Timestamped history files kept after a fresh scan. */
+  retain?: number;
+}
+
+const SCAN_HISTORY_RETAIN = 20;
+
+export function persistScan(repo: string, result: ScanResult, options: PersistScanOptions = {}): { file: string } {
   const sealed = seal(result, `pitstop scan result for ${repo}`);
 
   const outDir = path.join(repo, ".pitstop");
   fs.mkdirSync(outDir, { recursive: true });
-  const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const file = path.join(outDir, `scan-${ts}.json`);
+  const latest = path.join(outDir, "scan-latest.json");
   const json = JSON.stringify(sealed, null, 2);
+  if (options.latestOnly) {
+    fs.writeFileSync(latest, json);
+    return { file: latest };
+  }
+  const ts = (result.timestamp || new Date().toISOString()).replace(/[:.]/g, "-");
+  const file = path.join(outDir, `scan-${ts}.json`);
   fs.writeFileSync(file, json);
-  fs.writeFileSync(path.join(outDir, "scan-latest.json"), json);
+  fs.writeFileSync(latest, json);
+  pruneScanHistory(outDir, options.retain ?? SCAN_HISTORY_RETAIN);
   return { file };
+}
+
+function pruneScanHistory(outDir: string, retain: number): void {
+  const keep = Math.max(1, Math.floor(retain));
+  let names: string[];
+  try {
+    names = fs
+      .readdirSync(outDir)
+      .filter((name) => /^scan-.*\.json$/.test(name) && name !== "scan-latest.json")
+      .sort()
+      .reverse();
+  } catch {
+    return;
+  }
+  for (const name of names.slice(keep)) {
+    try {
+      fs.rmSync(path.join(outDir, name), { force: true });
+    } catch {
+      // Retention is best-effort; a locked old artifact must not fail a scan.
+    }
+  }
 }
 
 async function runScanImpl(
@@ -452,7 +487,7 @@ function findingCheckStatus(issues: { severity: string }[]): ScanCheckStatus {
 }
 
 function auditCheck(audit: AuditReport): ScanCheck {
-  if (audit.coverage.sourceFiles === 0) {
+  if (audit.coverage.sourceFiles === 0 || !audit.score.scored || audit.score.overall === null) {
     return {
       id: "audit",
       label: "Engineering quality audit",
@@ -466,13 +501,14 @@ function auditCheck(audit: AuditReport): ScanCheck {
   const severe = active.filter(
     (finding) => finding.confirmation === "confirmed" && (finding.severity === "critical" || finding.severity === "high"),
   );
+  const overall = audit.score.overall;
   const status: ScanCheckStatus =
-    severe.length > 0 || audit.score.overall < 70 ? "failed" : active.length > 0 || audit.score.overall < 80 ? "attention" : "passed";
+    severe.length > 0 || overall < 70 ? "failed" : active.length > 0 || overall < 80 ? "attention" : "passed";
   return {
     id: "audit",
     label: "Engineering quality audit",
     status,
-    summary: audit.score.overall + "/100 (" + auditGrade(audit.score.overall) + ")",
+    summary: overall + "/100 (" + auditGrade(overall) + ")",
     detail:
       active.length +
       " active finding(s), " +
@@ -514,7 +550,7 @@ function verificationChecks(verification: StackResult | undefined, error: string
 }
 
 export interface ScanGateOptions {
-  failOn?: FindingSeverity;
+  failOn?: ScanGateFailOn;
   minScore?: number;
 }
 
@@ -528,24 +564,40 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
   const reasons: string[] = [];
   if (options.failOn) {
     const active = (result.audit?.findings ?? []).filter(
-      (finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved",
+      (finding) =>
+        finding.lifecycle !== "suppressed" &&
+        finding.lifecycle !== "resolved" &&
+        // Potential and unproven findings stay visible but do not fail CI; a
+        // gate that fails on a guess teaches teams to disable it.
+        finding.confirmation !== "potential" &&
+        finding.confirmation !== "unproven",
     );
     if (!result.audit) {
       reasons.push(`--fail-on ${options.failOn}: audit evidence is unavailable`);
     } else {
-      const hits = active.filter((finding) => SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[options.failOn!]);
+      const newOnly = options.failOn === "new";
+      const hits = newOnly
+        ? active.filter((finding) => finding.lifecycle === "new")
+        : active.filter(
+            (finding) =>
+              options.failOn !== undefined &&
+              SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[options.failOn as FindingSeverity],
+          );
       if (hits.length > 0) {
         const first = hits[0];
         reasons.push(
-          `${hits.length} active audit finding(s) at or above ${options.failOn}: ` +
-            `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`,
+          newOnly
+            ? `${hits.length} new confirmed audit finding(s): ` +
+                `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`
+            : `${hits.length} confirmed active audit finding(s) at or above ${options.failOn}: ` +
+                `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`,
         );
       }
     }
   }
 
   if (options.minScore !== undefined) {
-    if (!result.audit || result.audit.coverage.sourceFiles === 0) {
+    if (!result.audit || result.audit.coverage.sourceFiles === 0 || !result.audit.score.scored || result.audit.score.overall === null) {
       reasons.push(`--min-score ${options.minScore}: no auditable source files, so the score cannot be enforced`);
     } else if (result.audit.score.overall < options.minScore) {
       reasons.push(`--min-score ${options.minScore}: Engineering Quality Score is ${result.audit.score.overall}`);
@@ -553,7 +605,10 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
   }
 
   if (options.failOn !== undefined || options.minScore !== undefined) {
-    const failed = (result.checks ?? []).filter((check) => check.status === "failed" || check.status === "error");
+    // A gate must fail closed. Programmatic callers and older baselines may not
+    // carry a check matrix; reconstruct it rather than treating it as empty.
+    const checks = result.checks ?? buildScanChecks(result);
+    const failed = checks.filter((check) => check.status === "failed" || check.status === "error");
     if (failed.length > 0) {
       reasons.push(
         `${failed.length} failed or errored check(s): ` +
@@ -567,6 +622,7 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
     ...(options.failOn ? { failOn: options.failOn } : {}),
     ...(options.minScore !== undefined ? { minScore: options.minScore } : {}),
     passed: reasons.length === 0,
+    exitCode: reasons.length === 0 ? 0 : 1,
     reasons,
   };
 }
@@ -759,7 +815,7 @@ export function renderScanMarkdown(result: ScanResult): string {
   }
   if (result.audit) {
     const audit = result.audit;
-    if (noSource) {
+    if (noSource || !audit.score.scored || audit.score.overall === null) {
       lines.push("- Engineering Quality Score: **not scored** — no auditable source files");
     } else {
       lines.push(
@@ -803,7 +859,7 @@ export function renderScanMarkdown(result: ScanResult): string {
   }
   if (result.gate) {
     lines.push("", "## CI gate", "", result.gate.passed ? "**PASSED**" : "**FAILED**");
-    if (result.gate.failOn) lines.push("- Fail on: " + result.gate.failOn + " or above");
+    if (result.gate.failOn) lines.push("- Fail on: " + result.gate.failOn + (result.gate.failOn === "new" ? " findings only" : " or above"));
     if (result.gate.minScore !== undefined) lines.push("- Minimum Engineering Quality Score: " + result.gate.minScore);
     if (result.gate.reasons.length === 0) lines.push("- No gate violations.");
     for (const reason of result.gate.reasons) lines.push("- " + mdCell(reason));
@@ -873,16 +929,38 @@ export function renderSecurityFixes(r: ScanResult): string {
   return lines.join("\n");
 }
 
-function parseScanSeverity(value: string): FindingSeverity {
-  if (value === "critical" || value === "high" || value === "medium" || value === "low") return value;
-  throw new Error(`Invalid --fail-on severity "${value}". Use critical, high, medium or low.`);
+function mergeExit(code: number): void {
+  const current = typeof process.exitCode === "number" ? process.exitCode : 0;
+  process.exitCode = Math.max(current, code);
+}
+
+function parseScanSeverity(value: string): ScanGateFailOn {
+  if (value === "critical" || value === "high" || value === "medium" || value === "low" || value === "new") return value;
+  throw new Error(`Invalid --fail-on severity "${value}". Use critical, high, medium, low or new.`);
 }
 
 function parseMinScore(value: string): number {
   const trimmed = value.trim();
-  const parsed = Number(trimmed);
-  if (trimmed.length === 0 || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+  // Number("1e2") and Number("") are not user-facing scores; accept plain 0-100.
+  if (!/^(?:100|\d{1,2})(?:\.\d+)?$/.test(trimmed)) {
     throw new Error(`Invalid --min-score "${value}". Use a number from 0 to 100.`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    throw new Error(`Invalid --min-score "${value}". Use a number from 0 to 100.`);
+  }
+  return parsed;
+}
+
+function parseReliabilityRuns(value: string | undefined): number {
+  if (value === undefined) return 2;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid --reliability-runs "${value}". Use a whole number from 1 to 10.`);
+  }
+  const parsed = Number(trimmed);
+  if (parsed < 1 || parsed > 10) {
+    throw new Error(`Invalid --reliability-runs "${value}". Use a whole number from 1 to 10.`);
   }
   return parsed;
 }
@@ -900,8 +978,9 @@ export const scan = new Command("scan")
   .option("--report <file>", "also write the Markdown report to this path (.pitstop/scan-latest.md is always written)")
   .option(
     "--fail-on <severity>",
-    "exit 1 when an active audit finding is at or above this severity " +
-      "(critical, high, medium, low), or when any check failed or errored",
+    "exit 1 when a confirmed active audit finding is at or above this severity " +
+      "(critical, high, medium, low), or when any check failed or errored. " +
+      "Use \"new\" to fail only on findings absent from the sealed baseline; without a baseline every active finding is new",
   )
   .option(
     "--min-score <n>",
@@ -932,15 +1011,16 @@ export const scan = new Command("scan")
       },
     ) => {
       const repo = path.resolve(repoArg);
-      const reliabilityRuns = Math.max(1, Math.floor(Number(options.reliabilityRuns) || 2));
-      let failOn: FindingSeverity | undefined;
+      let reliabilityRuns: number;
+      let failOn: ScanGateFailOn | undefined;
       let minScore: number | undefined;
       try {
+        reliabilityRuns = parseReliabilityRuns(options.reliabilityRuns);
         failOn = options.failOn ? parseScanSeverity(options.failOn) : undefined;
         minScore = options.minScore !== undefined ? parseMinScore(options.minScore) : undefined;
       } catch (error: any) {
         console.error(chalk.red(error.message));
-        process.exitCode = 1;
+        process.exitCode = 2;
         return;
       }
       const gateOptions: ScanGateOptions = { ...(failOn ? { failOn } : {}), ...(minScore !== undefined ? { minScore } : {}) };
@@ -959,12 +1039,14 @@ export const scan = new Command("scan")
         if (reused) {
           if (failOn !== undefined || minScore !== undefined) {
             reused.gate = evaluateScanGate(reused, gateOptions);
-            persistScan(repo, reused);
+            // Reuse only refreshes the live proof; it never mints another
+            // timestamped history artifact.
+            persistScan(repo, reused, { latestOnly: true });
           } else if (reused.gate) {
             // Do not leave a stale gate in scan-latest.json when this invocation
             // intentionally asks for no gate.
             delete reused.gate;
-            persistScan(repo, reused);
+            persistScan(repo, reused, { latestOnly: true });
           }
           const markdown = writeScanMarkdown(repo, reused);
           if (options.report) writeScanMarkdown(repo, reused, options.report);
@@ -979,8 +1061,10 @@ export const scan = new Command("scan")
               ),
             );
           }
-          if (reused.gate && !reused.gate.passed) process.exitCode = 1;
-          if (options.ledger && reused.ledger?.status !== "ok") process.exitCode = 2;
+          // Distinct codes: 1 gate failed, 2 bad usage, 3 ledger failed.
+          // Combined failures take the highest code, never silently overwrite.
+          if (reused.gate && !reused.gate.passed) mergeExit(1);
+          if (options.ledger && reused.ledger?.status !== "ok") mergeExit(3);
           return;
         }
       }
@@ -1014,8 +1098,8 @@ export const scan = new Command("scan")
       else delete result.gate;
       const markdown = writeScanMarkdown(repo, result);
       if (options.report) writeScanMarkdown(repo, result, options.report);
-      if (result.gate && !result.gate.passed) process.exitCode = 1;
-      if (options.ledger && result.ledger?.status !== "ok") process.exitCode = 2;
+      if (result.gate && !result.gate.passed) mergeExit(1);
+      if (options.ledger && result.ledger?.status !== "ok") mergeExit(3);
       if (options.json) {
         console.log(JSON.stringify(result, null, 2));
         return;

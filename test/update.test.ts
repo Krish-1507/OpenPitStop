@@ -3,7 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { compareVersions, formatUpdateResult, runUpdate, UP_TO_DATE } from "../src/commands/update.js";
+import {
+  classifyInstallRoot,
+  compareVersions,
+  formatUpdateResult,
+  runUpdate,
+  updateErrorExitCode,
+  UP_TO_DATE,
+} from "../src/commands/update.js";
 
 const current = (JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const [major, minor] = current.split(".");
@@ -32,6 +39,24 @@ async function registryServer(version: string): Promise<{ base: string; close: (
     },
   };
 }
+
+test("update distinguishes usage errors from install failures", () => {
+  assert.equal(updateErrorExitCode('Invalid registry URL: "x"'), 2);
+  assert.equal(updateErrorExitCode("Registry must use HTTPS"), 2);
+  assert.equal(updateErrorExitCode("Registry URL contains credentials"), 2);
+  assert.equal(updateErrorExitCode('Invalid npm dist-tag "x"'), 2);
+  assert.equal(updateErrorExitCode("npm install failed (1): network error"), 1);
+});
+
+test("install kind distinguishes local, global, npx and unknown copies", () => {
+  assert.equal(classifyInstallRoot("/repo/node_modules/openpitstop"), "local");
+  assert.equal(classifyInstallRoot("/home/me/.npm/_npx/abc/node_modules/openpitstop"), "npx");
+  assert.equal(classifyInstallRoot("/repo"), "unknown");
+  assert.equal(
+    classifyInstallRoot("/usr/lib/node_modules/openpitstop", "/usr/lib/node_modules/openpitstop"),
+    "global",
+  );
+});
 
 test("version comparison handles patches, prereleases and newer installs", () => {
   assert.equal(compareVersions("1.12.0", "1.11.0"), 1);
@@ -75,7 +100,8 @@ test("update dry-run never invokes npm", async () => {
   try {
     const result = await runUpdate({ dryRun: true, registry: registry.base });
     assert.equal(result.updated, false);
-    assert.match(result.message, /would run npm install -g openpitstop@latest/);
+    assert.match(result.message, /would run npm install/);
+    assert.equal(/user:|token@|secret/.test(result.message), false, "dry-run must not echo registry credentials");
   } finally {
     await registry.close();
   }
@@ -95,4 +121,17 @@ test("update treats a locally newer build as current instead of downgrading", as
 
 test("update rejects an invalid registry instead of guessing", async () => {
   await assert.rejects(() => runUpdate({ check: true, registry: "not a url" }), /Invalid registry URL/);
+  for (const registry of [
+    "http://user:secret@example.com",
+    "http://example.com/?token=secret",
+  ]) {
+    await assert.rejects(
+      () => runUpdate({ check: true, registry }),
+      (error: Error) => {
+        assert.match(error.message, /HTTPS/);
+        assert.equal(error.message.includes("secret"), false, "registry credentials must be redacted");
+        return true;
+      },
+    );
+  }
 });

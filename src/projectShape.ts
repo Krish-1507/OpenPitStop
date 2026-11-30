@@ -17,6 +17,8 @@ export interface WorkspaceInfo {
   patterns: string[];
   /** Package directories that actually contain a package.json. */
   packages: string[];
+  /** True when the scan or the package list hit a bound; the list is incomplete. */
+  truncated?: boolean;
 }
 
 export interface BuildSystemInfo {
@@ -72,7 +74,7 @@ export function detectPackageManager(repo: string): NodePackageManager {
 }
 
 /** All directories containing a package.json, bounded and symlink-safe. */
-function walkPackageDirs(repo: string): string[] {
+function walkPackageDirs(repo: string): { dirs: string[]; truncated: boolean } {
   const found: string[] = [];
   const stack: string[] = [repo];
   let visited = 0;
@@ -91,7 +93,7 @@ function walkPackageDirs(repo: string): string[] {
       stack.push(path.join(dir, entry.name));
     }
   }
-  return found.sort();
+  return { dirs: found.sort(), truncated: stack.length > 0 };
 }
 
 function expandBraces(pattern: string): string[] {
@@ -187,7 +189,8 @@ function normalizePattern(pattern: string): string {
 export function discoverWorkspaces(repo: string): WorkspaceInfo | null {
   const { patterns, manager } = workspacePatterns(path.resolve(repo));
   if (patterns.length === 0) return null;
-  const packageDirs = walkPackageDirs(path.resolve(repo));
+  const walked = walkPackageDirs(path.resolve(repo));
+  const packageDirs = walked.dirs;
   const positive = patterns.filter((pattern) => !pattern.startsWith("!"));
   const negative = patterns.filter((pattern) => pattern.startsWith("!")).map((pattern) => normalizePattern(pattern.slice(1)));
   const matched = new Set<string>();
@@ -201,10 +204,12 @@ export function discoverWorkspaces(repo: string): WorkspaceInfo | null {
     const re = globToRegExp(pattern);
     for (const dir of [...matched]) if (re.test(dir)) matched.delete(dir);
   }
+  const packages = [...matched].sort();
   return {
     manager,
     patterns,
-    packages: [...matched].sort().slice(0, MAX_WORKSPACE_PACKAGES),
+    packages: packages.slice(0, MAX_WORKSPACE_PACKAGES),
+    ...(walked.truncated || packages.length > MAX_WORKSPACE_PACKAGES ? { truncated: true } : {}),
   };
 }
 
@@ -217,6 +222,9 @@ export function workspaceTestCommand(repo: string): WorkspaceTestCommand | null 
     return typeof pkg?.scripts?.test === "string" && pkg.scripts.test.trim().length > 0;
   });
   if (packages.length === 0) return null;
+  // A truncated package list cannot prove "every workspace has a test script";
+  // Yarn and Bun need that proof, so fall back to an explicit command.
+  if (workspaces.truncated && (workspaces.manager === "yarn" || workspaces.manager === "bun")) return null;
   // npm and pnpm can skip packages without a test script. Yarn and Bun cannot
   // do that reliably, so only offer their recursive command when every
   // discovered workspace has a test script.
@@ -247,7 +255,9 @@ export function workspaceTestCommand(repo: string): WorkspaceTestCommand | null 
     cmd,
     args,
     packages,
-    runner: `${cmd} workspaces (${packages.length} package${packages.length === 1 ? "" : "s"} with tests)`,
+    runner:
+      `${cmd} workspaces (${packages.length} package${packages.length === 1 ? "" : "s"} with tests)` +
+      (workspaces.truncated ? " — package scan truncated at its bound" : ""),
   };
 }
 

@@ -87,7 +87,10 @@ command.
 2. Open `.pitstop/scan-latest.md` and inspect every high or critical finding in the source.
 3. Classify each finding: confirmed, false positive, or needs context.
 4. Fix one real issue and run `pitstop scan . --reuse` only if the sealed baseline still
-   matches; otherwise run a fresh scan.
+   matches; otherwise run a fresh scan. Reuse compares a content snapshot taken before
+   analysis: it narrows the race window but is not a TOCTOU proof. A file written after the
+   snapshot can still change during the run, so gate a committed tree (or a CI checkout),
+   not a directory another process is editing.
 5. Add `pitstop scan . --fail-on high --min-score 70` to a non-blocking CI job.
 6. Compare a week of results before making the job required.
 

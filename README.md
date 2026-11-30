@@ -21,12 +21,12 @@ and explicit `UNPROVEN` results when the checks cannot establish an answer.
 > **Project status:** OpenPitStop is young and maintained by one contributor. The demo below is an onboarding aid, not field evidence. Read the [reality check](#reality-check) before adopting it for a production gate.
 
 <p align="center">
-  <a href="Launch%20Video.mp4">
+  <a href="https://github.com/Krish-1507/OpenPitStop/raw/main/Launch%20Video.mp4">
     <img src="docs/media/launch-poster.jpg" alt="Watch the OpenPitStop launch video" width="880">
   </a>
 </p>
 
-<p align="center"><strong><a href="Launch%20Video.mp4">▶ Watch the 90-second launch video</a></strong></p>
+<p align="center"><strong><a href="https://github.com/Krish-1507/OpenPitStop/raw/main/Launch%20Video.mp4">▶ Watch the 90-second launch video</a></strong></p>
 
 ## Start in 60 seconds
 
@@ -77,7 +77,8 @@ lint, and the deep engineering-quality audit. It prints a pass/fail/attention ta
 OpenPitStop score and the Engineering Quality Score, then writes both JSON evidence
 (`.pitstop/scan-latest.json`) and a readable Markdown report (`.pitstop/scan-latest.md`).
 Use `--report <file>` to choose the Markdown path, `--json` for automation, and `--reuse`
-only when the sealed baseline still matches the current inputs.
+only when the sealed baseline still matches the current inputs. Timestamped scan and audit
+history is pruned to the latest 20 files plus the live `*-latest` artifacts.
 
 A skipped check is never counted as passed. Missing tools, an unreadable manifest or a
 failed analyzer stay visible with their reason, and the audit lowers its confidence and
@@ -89,10 +90,14 @@ For CI, turn the same scan into a gate:
 pitstop scan . --fail-on high --min-score 80
 ```
 
-The command exits `1` when an active finding is at or above the chosen severity, the
-Engineering Quality Score is below the minimum, or any check failed or errored. A minimum
+The command exits `1` when a confirmed active finding is at or above the chosen severity,
+the Engineering Quality Score is below the minimum, or any check failed or errored. Use
+`--fail-on new` to gate only findings absent from the sealed baseline (without a baseline,
+every active finding is new). Potential and
+unproven findings stay visible but do not fail the gate. A minimum
 score fails closed when there are no auditable source files, instead of treating an empty
-repository as a perfect one. Exit `2` remains reserved for a ledger integrity abort.
+repository as a perfect one. Exit codes: `0` passed, `1` gate failed, `2` usage or invalid
+input, `3` ledger integrity abort (takes precedence over a gate failure), `4` internal crash.
 
 Natural language works without memorizing commands:
 
@@ -144,7 +149,12 @@ strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 
 Every audit writes sealed evidence to `.pitstop/audit-latest.json` (unless `--no-persist`),
 maps every score point to a finding, and separates confirmed, potential and unproven
-claims. `--fail-on high` makes CI fail on an active finding at or above that severity.
+claims. On `pitstop audit`, `--fail-on high` fails on any active finding at or above that
+severity, including potential/unproven claims; the complete `pitstop scan` gate is stricter
+and fails only confirmed active findings.
+Seals are unkeyed SHA-256 checksums: tamper-evident, not tamper-proof against someone who
+can rewrite the artifact and recompute the digest. The v2 seal covers nested evidence; v1
+legacy reports stay readable with that limitation stated explicitly.
 [Audit guide](docs/audit.md).
 
 ### See language support and attack surface

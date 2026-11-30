@@ -47,8 +47,11 @@ function asString(v: unknown): string {
  * its side effects.
  */
 function captureUnavailable(result: ExecCapture, detail = ""): boolean {
-  if (result.code === 0) return false;
-  return /(?:EPERM|EACCES|EMFILE|ENFILE|ENOENT)/i.test(detail + " " + result.stderr);
+  // A numeric exit code means the child actually ran; retrying would repeat its
+  // side effects. Only a spawn-level failure (code -1) with no usable pipe is
+  // retried. An ENOENT printed by a command that ran is not a spawn failure.
+  if (result.code !== -1) return false;
+  return /(?:EPERM|EACCES|EMFILE|ENFILE|ENOENT)/i.test(detail);
 }
 
 function readCapture(file: string): string {
@@ -268,10 +271,6 @@ const IGNORE_DIRS = new Set([
   ".venv",
   "venv",
   "__pycache__",
-  // Fixture / seed directories that are not part of the codebase under analysis.
-  "demo-repo",
-  "templates",
-  "bench",
 ]);
 
 /**

@@ -53,7 +53,7 @@ test("reliability is not called clean when no runnable tests exist", () => {
 test("CI gate is opt-in, checks severities, failed checks and minimum score", () => {
   const audit = {
     coverage: { sourceFiles: 4 },
-    score: { overall: 72 },
+    score: { overall: 72, scored: true },
     findings: [
       { severity: "critical", lifecycle: "new", rule: "sql-injection", location: { file: "src/db.ts", line: 12 } },
       { severity: "low", lifecycle: "suppressed", rule: "long-line", location: { file: "src/a.ts", line: 1 } },
@@ -70,7 +70,29 @@ test("CI gate is opt-in, checks severities, failed checks and minimum score", ()
   assert.equal(evaluateScanGate(result, {}).passed, true);
   const severity = evaluateScanGate(result, { failOn: "high" });
   assert.equal(severity.passed, false);
-  assert.match(severity.reasons.join("\n"), /active audit finding/);
+  assert.match(severity.reasons.join("\n"), /confirmed active audit finding/);
+
+  const potential = emptyScan({
+    audit: {
+      ...audit,
+      findings: [{ severity: "high", confirmation: "potential", lifecycle: "new", rule: "maybe", location: { file: "src/x.ts", line: 1 } }],
+    },
+    checks: [{ id: "audit", label: "Audit", status: "passed", summary: "ok" }],
+  });
+  assert.equal(evaluateScanGate(potential, { failOn: "high" }).passed, true, "potential findings must not fail CI");
+
+  const onlyNew = emptyScan({
+    audit: {
+      ...audit,
+      findings: [
+        { severity: "low", confirmation: "confirmed", lifecycle: "new", rule: "new-low", location: { file: "src/x.ts", line: 1 } },
+        { severity: "critical", confirmation: "confirmed", lifecycle: "existing", rule: "old-critical", location: { file: "src/y.ts", line: 1 } },
+      ],
+    },
+    checks: [{ id: "audit", label: "Audit", status: "passed", summary: "ok" }],
+  });
+  assert.equal(evaluateScanGate(onlyNew, { failOn: "new" }).passed, false);
+  assert.match(evaluateScanGate(onlyNew, { failOn: "new" }).reasons.join("\n"), /new confirmed audit finding/);
   assert.match(severity.reasons.join("\n"), /failed or errored check/);
   assert.match(renderScanMarkdown({ ...result, audit: undefined, gate: severity }), /## CI gate/);
 
@@ -81,6 +103,41 @@ test("CI gate is opt-in, checks severities, failed checks and minimum score", ()
   const clean = emptyScan({ audit: { ...audit, findings: [] }, checks: [] });
   assert.equal(evaluateScanGate(clean, { failOn: "low" }).passed, true);
   assert.equal(evaluateScanGate(clean, { minScore: 70 }).passed, true);
+
+  // No persisted check matrix must fail closed, not silently pass.
+  const withoutChecks = emptyScan({
+    audit: { ...audit, findings: [] },
+    tests: { status: "ok", total: 2, passed: 1, failed: 1, durationMs: 1 },
+    checks: undefined,
+  });
+  const failClosed = evaluateScanGate(withoutChecks, { failOn: "low" });
+  assert.equal(failClosed.passed, false);
+  assert.match(failClosed.reasons.join("\n"), /failed or errored check/);
+});
+
+test("reuse refreshes the live artifact without minting history, and retention is bounded", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-retention-"));
+  try {
+    const first = { ...emptyScan(), timestamp: "2026-01-01T00:00:00.000Z" };
+    persistScan(repo, first);
+    const before = fs.readdirSync(path.join(repo, ".pitstop")).filter((name) => /^scan-.*\.json$/.test(name));
+    assert.equal(before.length, 2, "one history file plus scan-latest.json");
+
+    persistScan(repo, { ...first, timestamp: "2026-01-02T00:00:00.000Z" }, { latestOnly: true });
+    const afterReuse = fs.readdirSync(path.join(repo, ".pitstop")).filter((name) => /^scan-.*\.json$/.test(name));
+    assert.deepEqual(afterReuse.sort(), before.sort(), "reuse must not mint another timestamped artifact");
+
+    for (let index = 0; index < 25; index += 1) {
+      persistScan(repo, {
+        ...emptyScan(),
+        timestamp: new Date(Date.UTC(2026, 1, 1, 0, 0, index)).toISOString(),
+      });
+    }
+    const history = fs.readdirSync(path.join(repo, ".pitstop")).filter((name) => /^scan-.*\.json$/.test(name));
+    assert.ok(history.length <= 21, "history is bounded (20 timestamped files plus latest)");
+  } finally {
+    try { fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* Windows handle */ }
+  }
 });
 
 test("scan CLI applies the gate to exit status and sealed JSON", () => {
@@ -97,10 +154,25 @@ test("scan CLI applies the gate to exit status and sealed JSON", () => {
     assert.equal(run.status, 1, run.stderr || run.stdout);
     const payload = JSON.parse(run.stdout) as ScanResult;
     assert.equal(payload.gate?.passed, false);
+    assert.equal(payload.gate?.exitCode, 1);
     assert.match(payload.gate?.reasons.join("\n") ?? "", /cannot be enforced/);
     assert.ok(fs.existsSync(path.join(repo, ".pitstop", "scan-latest.json")));
   } finally {
     try { fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* Windows handle */ }
+  }
+});
+
+test("scan usage errors exit 2 without a crash", () => {
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const tsx = new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url).href;
+  for (const args of [["scan", ".", "--min-score", "1e2"], ["scan", ".", "--reliability-runs", "0"]]) {
+    const run = spawnSync(process.execPath, ["--import", tsx, cli, ...args], {
+      encoding: "utf8",
+      timeout: 120000,
+      windowsHide: true,
+    });
+    assert.equal(run.status, 2, run.stderr || run.stdout);
+    assert.doesNotMatch(run.stderr, /at .*cli\.ts/);
   }
 });
 

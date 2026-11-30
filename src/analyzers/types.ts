@@ -251,10 +251,14 @@ export interface ScanCheck {
   durationMs?: number;
 }
 
+export type ScanGateFailOn = FindingSeverity | "new";
+
 export interface ScanGate {
-  failOn?: FindingSeverity;
+  failOn?: ScanGateFailOn;
   minScore?: number;
   passed: boolean;
+  /** 0 when passed, 1 when this gate should fail CI. */
+  exitCode: 0 | 1;
   reasons: string[];
 }
 

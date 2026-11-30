@@ -79,11 +79,12 @@ function friendlyCrash(kind: string, err: unknown): void {
 
 process.on("uncaughtException", (err) => {
   friendlyCrash("crash", err);
-  process.exit(1);
+  // 4 is reserved for an internal crash; 2 is a usage error; 1 is a gate fail.
+  process.exitCode = 4;
 });
 process.on("unhandledRejection", (err) => {
   friendlyCrash("error", err);
-  process.exit(1);
+  process.exitCode = 4;
 });
 
 function readVersion(): string {
@@ -167,6 +168,17 @@ program.addCommand(flow);
 const knownCommands = new Set(
   program.commands.flatMap((command) => [command.name(), ...command.aliases()]),
 );
+program.exitOverride();
 program.parseAsync(
   [process.argv[0], process.argv[1], ...rewriteNaturalLanguageArgs(process.argv.slice(2), knownCommands)],
-);
+).catch((err: any) => {
+  const code = typeof err?.code === "string" ? err.code : "";
+  if (code === "commander.helpDisplayed" || code === "commander.version") return;
+  if (code.startsWith("commander.")) {
+    // Commander already printed the usage message; do not dress a typo as a crash.
+    process.exitCode = 2;
+    return;
+  }
+  friendlyCrash("error", err);
+  process.exitCode = 4;
+});

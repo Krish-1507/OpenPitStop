@@ -55,6 +55,22 @@ test("unknown first positional routes through ask with fixed argv", () => {
   assert.deepEqual(rewriteNaturalLanguageArgs(["sing", "a", "song"], known), ["sing", "a", "song"]);
 });
 
+test("path arguments are never consumed as natural-language prose", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop intent paths-"));
+  const known = new Set(["scan", "audit"]);
+  try {
+    for (const name of ["bench", "templates", "demo-repo", "security"]) fs.mkdirSync(path.join(repo, name));
+    for (const name of ["bench", "templates", "demo-repo", "security"]) {
+      const target = path.join(repo, name);
+      assert.deepEqual(rewriteNaturalLanguageArgs(["scan", target], known), ["scan", target], name);
+      assert.deepEqual(rewriteNaturalLanguageArgs(["audit", target], known), ["audit", target], name);
+    }
+    assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "."], known), ["scan", "."]);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("unsupported constraints and shell-like requests never execute", () => {
   for (const phrase of ["don't fix it", "don’t fix my issues", "make this safe without editing files", "scan; echo bad", "scan && fix", "scan $(whoami)", "scan\nfix", "scan then install", "sing a song"])
     assert.equal(matchIntent(phrase), null, phrase);

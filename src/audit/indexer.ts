@@ -34,9 +34,8 @@ const IGNORED_DIRS = new Set([
   ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
   ".pitstop", ".turbo", ".cache", "vendor", "target", "Pods", ".gradle", ".idea",
   ".vscode", ".terraform", "site-packages",
-  // Fixture and seed directories that are not part of the code under review.
-  // Keep this aligned with the existing scan walker so audit and scan agree.
-  "bench", "templates", "demo-repo",
+  // Only universal generated/dependency directories are ignored. Names such as
+  // bench/, templates/ or demo-repo/ are ordinary user code and stay auditable.
 ]);
 
 const JS_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"];

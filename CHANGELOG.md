@@ -20,19 +20,22 @@ All notable changes to this project are documented here.
   workspaces are discovered, and workspace test scripts run through one recursive command.
   Root Make, CMake, Bazel, Maven, Gradle, Cargo, Go, SwiftPM, Flutter, Meson, Just, Task,
   Mix, Nix, Composer, Bundler and .NET markers are reported; only conservative defaults run.
-- Universal source-language audit coverage. JavaScript/TypeScript uses Babel, and Python
-  uses the standard-library AST when a Python interpreter is available (lexical fallback
-  otherwise). Every other recognized source language is indexed lexically for comment/string/
-  number shapes, hardcoded URLs and paths, repeated magic numbers and long lines. Coverage
-  labels those `semantic: "lexical"` and explicitly states that no AST, call graph, route
-  graph or language-specific semantics exist. Known adapters keep their real language label.
+- Node's built-in test runner is detected from a `node ... --test` package script, so a repo
+  using `node:test` gets measured test counts and reliability runs instead of "no framework".
+- Universal source-language audit coverage. JavaScript/TypeScript uses Babel. Python uses an
+  indentation-aware lexical index in the audit; only the `languages` structural map runs the
+  standard-library AST in an isolated interpreter. Every other recognized source language is
+  indexed lexically for comment/string/number shapes, hardcoded URLs and paths, repeated magic
+  numbers and long lines. Coverage labels those `semantic: "lexical"` and explicitly states that
+  no AST, call graph, route graph or language-specific semantics exist. Known adapters keep
+  their real language label.
 - Natural language at the top level: `pitstop find vulnerabilities`, `pitstop scan everything`
   and `pitstop audit engineering quality` route through a fixed local argv builder. Unknown
   phrases become `ask` only when the intent router recognizes them; shell text is never run.
-- `pitstop update` and the standalone `pitstop-update` binary check the npm registry, install
-  the latest global package, verify the installed version, and print exactly
-  `You're up to date with OpenPitStop!!` when current. `--check`, `--json`, `--force`,
-  `--dry-run`, `--tag` and `--registry` are supported.
+- `pitstop update` and the standalone `pitstop-update` binary check the npm registry, update
+  the detected global or local installation (npx gets explicit guidance), verify the installed
+  version, and print exactly `You're up to date with OpenPitStop!!` when current. `--check`,
+  `--json`, `--force`, `--dry-run`, `--tag` and `--registry` are supported.
 - `pitstop audit`: a whole-repository Deep Codebase Intelligence review that runs beside
   the five existing phases rather than replacing them. It builds a cached repository index,
   measures correctness, maintainability, architecture, performance, readability, type safety,
@@ -90,10 +93,11 @@ All notable changes to this project are documented here.
 - Fix application rejects protected/symlinked targets, skips verification when nothing
   applied, carries suppressions/boundaries into the worktree, and does not invent regression
   deltas without a complete sealed baseline.
-- Every audit report now carries a `contentDigest` over nested finding and risk evidence;
-  the shared top-level seal excludes `evidence` fields at every depth, so this closes the
-  gap without changing existing seals. Fix-plan creation refuses a report whose seal or
-  content digest does not verify.
+- The shared seal is now `pitstop-canonical-sha256-v2`: it includes nested finding and risk
+  `evidence`, closing the gap a top-level-only digest left. Audit reports also keep an
+  independent `contentDigest`. Older `-v1` reports remain readable with the nested-evidence
+  limitation stated. Fix-plan creation refuses a report whose seal or content digest does not
+  verify.
 - Credential redaction covers quoted values, authorization schemes and env-style secret
   labels; a failed full analyzer or missing full stack marks the run incomplete instead of
   claiming a whole-repository view.
@@ -108,8 +112,9 @@ All notable changes to this project are documented here.
 
 - Static analysis, not runtime proof. Confirmed means the pattern is present, not that users
   are affected; potential and unproven findings are labelled separately.
-- Python uses the standard-library AST only when a working interpreter is present; without
-  one it falls back to lexical analysis. Other languages are detected and disclosed as
+- The audit never runs Python AST analysis: Python is indentation-aware but lexical, with no
+  call graph or route graph. Only `pitstop languages` uses the standard-library AST (and only
+  when a working interpreter is present). Other languages are detected and disclosed as
   `semantic: lexical`, never counted as semantically understood or clean.
 - Security is pattern-based; there is no taint analysis, penetration test or dependency
   audit in this command.

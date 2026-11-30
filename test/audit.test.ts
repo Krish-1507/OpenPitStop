@@ -7,12 +7,13 @@ import { parseJsFile } from "../src/audit/jsParser.js";
 import { parsePythonFile } from "../src/audit/pythonIndex.js";
 import { parseGenericFile } from "../src/audit/genericIndex.js";
 import { runAudit } from "../src/audit/run.js";
+import { buildRepoIndex } from "../src/audit/indexer.js";
 import { renderAuditSummary, renderMarkdown } from "../src/audit/report.js";
 import { grade, scoreFindings } from "../src/audit/score.js";
 import { finalizeFindings } from "../src/audit/rules.js";
 import { checkEvidence } from "../src/evidence.js";
 import { contentDigestValid } from "../src/audit/integrity.js";
-import { applyFixPlan, applyPatchToContent, createFixPlan } from "../src/audit/fixes.js";
+import { applyFixPlan, applyPatchToContent, createFixPlan, splitCommand } from "../src/audit/fixes.js";
 import { commandExists, safeExec } from "../src/analyzers/util.js";
 import { redact } from "../src/audit/text.js";
 import type { AuditCategory, AuditFinding } from "../src/audit/types.js";
@@ -252,6 +253,63 @@ test("audit generic index: comment syntax never swallows another language's oper
   }
 });
 
+test("audit never invents a 100/100 for an empty repository", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-audit-empty-"));
+  try {
+    fs.writeFileSync(path.join(repo, "README.md"), "# empty\n");
+    const result = await runAudit(repo, { mode: "quick", scope: [], useCache: false, persist: false });
+    assert.equal(result.report.coverage.sourceFiles, 0);
+    assert.equal(result.report.score.scored, false);
+    assert.equal(result.report.score.overall, null);
+    assert.equal(result.report.score.confidence, "none");
+    assert.match(renderAuditSummary(result.report), /not scored/i);
+    assert.doesNotMatch(renderMarkdown(result.report), /Overall: 100\/100/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("audit indexes ordinary directories named bench, templates and demo-repo", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-audit-dirs-"));
+  try {
+    for (const dir of ["bench", "templates", "demo-repo", "security"]) {
+      fs.mkdirSync(path.join(repo, dir));
+      fs.writeFileSync(path.join(repo, dir, "app.ts"), "export function add(a: number, b: number): number {\n  return a + b;\n}\n");
+    }
+    const index = buildRepoIndex({ repo, scope: [], maxFiles: 100 });
+    const files = index.files.map((file) => file.file);
+    for (const dir of ["bench", "templates", "demo-repo", "security"]) {
+      assert.ok(files.includes(dir + "/app.ts"), "indexed " + dir + "/app.ts (got " + files.join(", ") + ")");
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("fix verification splits argv without losing quoted arguments", () => {
+  assert.deepEqual(splitCommand(`npm test -- --grep "unit and integration"`), ["npm", "test", "--", "--grep", "unit and integration"]);
+  assert.deepEqual(splitCommand("node -e 'console.log(1)'"), ["node", "-e", "console.log(1)"]);
+  assert.deepEqual(splitCommand("node C:\\temp\\x.js"), ["node", "C:\\temp\\x.js"]);
+  assert.equal(splitCommand("node \"unterminated"), null);
+});
+
+test("safeExec never retries a command that actually ran", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-safe-exec-"));
+  try {
+    const marker = path.join(repo, "runs.txt");
+    const script = path.join(repo, "fail.cjs");
+    fs.writeFileSync(
+      script,
+      "const fs = require(\"node:fs\");\nfs.appendFileSync(" + JSON.stringify(marker) + ", \"run\\n\");\nconsole.error(\"EACCES: fake permission text from a command that ran\");\nprocess.exit(1);\n",
+    );
+    const result = safeExec(process.execPath, [script], repo, 30000);
+    assert.equal(result.code, 1);
+    assert.equal(fs.readFileSync(marker, "utf8").trim().split(/\r?\n/).length, 1, "the command must run exactly once");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("audit deep: seeded defects are found with evidence, a score and 15 report sections", async () => {
   const result = await runAudit(seeded, { mode: "deep", scope: [], useCache: false, persist: false });
   const rules = new Set(result.report.findings.map((finding) => finding.rule));
@@ -259,7 +317,8 @@ test("audit deep: seeded defects are found with evidence, a score and 15 report 
     assert.ok(rules.has(rule), "missing rule " + rule);
   }
   assert.equal(result.report.findings.some((finding) => finding.location.file === "src/clean.ts" && finding.severity === "high"), false);
-  assert.ok(result.report.score.overall > 40 && result.report.score.overall < 96);
+  const seededOverall = result.report.score.overall;
+  assert.ok(seededOverall !== null && seededOverall > 40 && seededOverall < 96);
   assert.equal(result.report.coverage.wholeRepository, true);
   assert.equal(result.report.findings.filter((finding) => finding.evidence.length === 0).length, 0);
   assert.equal(contentDigestValid(result.report), true);
@@ -267,11 +326,12 @@ test("audit deep: seeded defects are found with evidence, a score and 15 report 
   const withEvidence = tampered.findings.find((finding) => finding.evidence.length > 0);
   assert.ok(withEvidence);
   withEvidence.evidence[0].detail += " edited";
-  assert.equal(checkEvidence(tampered).status, "verified", "the shared seal excludes nested evidence by design");
-  assert.equal(contentDigestValid(tampered), false, "the audit content digest detects nested evidence edits");
-  assert.equal(result.report.evidence?.scheme, "pitstop-canonical-sha256-v1");
+  assert.equal(checkEvidence(tampered).status, "tampered", "the v2 seal covers nested evidence blocks");
+  assert.equal(contentDigestValid(tampered), false, "the audit content digest independently detects nested evidence edits");
+  assert.equal(result.report.evidence?.scheme, "pitstop-canonical-sha256-v2");
   assert.equal(renderMarkdown(result.report).match(/^## \d+\. /gm)?.length, 15);
-  assert.match(renderAuditSummary(result.report), new RegExp("\\b" + grade(result.report.score.overall) + "\\b"));
+  assert.ok(seededOverall !== null);
+  assert.match(renderAuditSummary(result.report), new RegExp("\\b" + grade(seededOverall) + "\\b"));
   assert.equal(checkEvidence(result.report).status, "verified");
 });
 
@@ -397,7 +457,7 @@ test("audit scope and file budget are honest about what was skipped", async () =
   assert.ok(result.report.coverage.skipped > 0);
   assert.match(result.report.limits.join(" "), /budget skipped/i);
   const scopedMarkdown = renderMarkdown(result.report);
-  assert.match(scopedMarkdown, /\| Scope \| src \|/);
+  assert.match(scopedMarkdown, /\| Scope \| src \(relative to the repository root\) \|/);
   assert.match(scopedMarkdown, /--scope "src"/);
   assert.match(scopedMarkdown, /--max-files 1/);
   const rootScoped = await runAudit(seeded, { mode: "deep", scope: ["."], useCache: false, persist: false });
@@ -557,6 +617,7 @@ test("audit suppression: a suppressed finding stays visible but leaves the score
     assert.match(suppressionReport, /Suppressed findings \(visible here, excluded from the score\)/);
     assert.ok(suppressionReport.includes(target.id));
     assert.equal(second.report.recommendations.some((entry) => entry.findingIds.includes(target.id)), false);
+    assert.ok(first.report.score.overall !== null && second.report.score.overall !== null);
     assert.ok(second.report.score.overall >= first.report.score.overall);
 
     fs.writeFileSync(
@@ -621,7 +682,7 @@ test("audit baseline: an unrelated line insertion keeps finding identities", asy
   }
 });
 
-test("audit baseline: nested evidence tampering is detected by the content digest", async () => {
+test("audit baseline: nested evidence tampering is detected", async () => {
   const repo = tempCopy(seeded);
   try {
     await runAudit(repo, { mode: "deep", scope: [], useCache: false, persist: true });
@@ -634,7 +695,7 @@ test("audit baseline: nested evidence tampering is detected by the content diges
     finding.evidence[0]!.detail += " edited after sealing";
     fs.writeFileSync(latest, JSON.stringify(baseline, null, 2));
     const next = await runAudit(repo, { mode: "deep", scope: [], useCache: false, persist: false });
-    assert.match(next.warnings.join(" "), /nested content digest/i);
+    assert.match(next.warnings.join(" "), /failed its evidence check/i);
     assert.ok(next.report.findings.every((entry) => entry.lifecycle === "new"));
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
@@ -808,18 +869,25 @@ test("audit score: traceable deductions and a disclosed severity cap", () => {
   });
   assert.equal(high.overall, 82);
 
-  const empty = scoreFindings({ findings: [], measured: ["correctness", "testing"], mode: "deep" });
-  assert.equal(empty.overall, 100);
-  assert.equal(empty.deductions.length, 0);
-  assert.equal(empty.confidence, "high");
+  const noFindings = scoreFindings({ findings: [], measured: ["correctness", "testing"], mode: "deep", sourceFiles: 12 });
+  assert.equal(noFindings.overall, 100);
+  assert.equal(noFindings.deductions.length, 0);
+  assert.equal(noFindings.confidence, "high");
+
+  const empty = scoreFindings({ findings: [], measured: ["correctness", "testing"], mode: "deep", sourceFiles: 0 });
+  assert.equal(empty.overall, null);
+  assert.equal(empty.scored, false);
+  assert.equal(empty.confidence, "none");
+  assert.equal(empty.categories.every((category) => category.score === null), true);
 
   const incomplete = scoreFindings({
     findings: [],
     measured: ["correctness", "testing"],
     mode: "deep",
     incompletePenalty: 0.35,
+    sourceFiles: 12,
   });
   assert.equal(incomplete.overall, 100);
   assert.notEqual(incomplete.confidence, "high");
-  assert.ok(Number(incomplete.band.slice(1)) > Number(empty.band.slice(1)));
+  assert.ok(Number(incomplete.band.slice(1)) > Number(noFindings.band.slice(1)));
 });

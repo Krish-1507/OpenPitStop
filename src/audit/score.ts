@@ -46,6 +46,8 @@ export interface ScoreInput {
   unsupportedShare?: number;
   /** 0..0.35 extra uncertainty from skipped, unreadable or truncated evidence. */
   incompletePenalty?: number;
+  /** Indexed source files. Zero is an explicit not-scored state, not 100/100. */
+  sourceFiles?: number;
 }
 
 export function scoreFindings(input: ScoreInput): EngineeringScore {
@@ -111,11 +113,25 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
   }
 
   const measuredScores = categoryScores.filter((category) => category.measured);
+  if ((input.sourceFiles ?? 1) === 0 || weightTotal === 0) {
+    const why = (input.sourceFiles ?? 1) === 0 ? "no auditable source files were indexed" : "no scoring category was measurable";
+    for (const finding of active) finding.deduction = 0;
+    return {
+      overall: null,
+      scored: false,
+      measuredWeight: weightTotal,
+      categories: categoryScores.map((category) => ({ ...category, score: null })),
+      deductions: [],
+      confidence: "none",
+      band: "not scored",
+      summary: "Not scored: " + why + ". A 100/100 result would be invented.",
+    };
+  }
   const weighted =
     weightTotal === 0
       ? 100
       : round(
-          measuredScores.reduce((sum, category) => sum + category.score * category.weight, 0) / weightTotal,
+          measuredScores.reduce((sum, category) => sum + (category.score ?? 0) * category.weight, 0) / weightTotal,
         );
   const cap = CAPS.find((entry) =>
     active.some((finding) => finding.confirmation === "confirmed" && finding.severity === entry.severity),
@@ -150,6 +166,7 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
 
   return {
     overall,
+    scored: true,
     measuredWeight: weightTotal,
     categories: categoryScores,
     deductions,
@@ -173,7 +190,7 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
       confirmed.length +
       " confirmed, " +
       uncertain.length +
-      " potential/unproven.",
+      " potential/unproven. Relative to this repository, scope and rule set, not a cross-repository grade.",
   };
 }
 

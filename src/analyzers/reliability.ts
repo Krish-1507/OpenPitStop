@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { commandExists, safeExecAsync, walkFiles, lineOf, detectLanguage } from "./util.js";
 import { runNonJsSuite } from "./suiteRunner.js";
+import { isNodeTestScript, parseNodeTestSummary } from "./nodeTest.js";
 import type { FlakyTest, ReliabilityResult, ScanIssue } from "./types.js";
 
 /** Only bother with flakiness detection when the suite is fast enough. */
@@ -36,7 +37,7 @@ const JS_EXTS = [".js", ".jsx", ".ts", ".tsx"];
  */
 export async function analyzeReliability(
   repo: string,
-  opts: { runs?: number } = {},
+  opts: { runs?: number; knownSuiteDurationMs?: number } = {},
 ): Promise<ReliabilityResult> {
   const runsRequested = Math.max(1, Math.floor(opts.runs ?? DEFAULT_RUNS));
   const skipped = (note: string): ReliabilityResult => ({
@@ -50,6 +51,22 @@ export async function analyzeReliability(
 
   // Race-smell grep is independent of the test runner and always attempted.
   const raceSmells = scanRaceSmells(repo);
+
+  // The tests analyzer already ran this suite. When it was too slow for more
+  // repetitions, report that measurement instead of paying for an identical
+  // run that cannot detect flakiness.
+  if (opts.knownSuiteDurationMs !== undefined && opts.knownSuiteDurationMs >= MAX_SUITE_MS) {
+    return {
+      status: raceSmells.length > 0 ? "ok" : "skipped",
+      note:
+        `test suite took ${opts.knownSuiteDurationMs}ms (>= 60s) — too slow for flakiness repetitions; ` +
+        `only the race-smell heuristic ran (${runsRequested} requested)`,
+      runs: 1,
+      durationMs: opts.knownSuiteDurationMs,
+      flakyTests: [],
+      raceSmells,
+    };
+  }
 
   const first = await runSuite(repo);
   if (!first) {
@@ -153,10 +170,27 @@ function runSuite(repo: string): Promise<RunResult | null> {
   const hasBin = (name: string) =>
     commandExists(name) || fs.existsSync(path.join(repo, "node_modules", ".bin", name));
 
+  if (isNodeTestScript(pkg)) return runNodeTest(repo);
   if (deps.jest && hasBin("jest")) return runJest(repo);
   if (deps.vitest && hasBin("vitest")) return runVitest(repo);
   if (commandExists("pytest")) return runPytest(repo);
   return Promise.resolve(null);
+}
+
+async function runNodeTest(repo: string): Promise<RunResult | null> {
+  const start = performance.now();
+  const run = await safeExecAsync("npm", ["test"], repo, 300000);
+  const durationMs = Math.round(performance.now() - start);
+  const summary = parseNodeTestSummary(run.stdout);
+  if (!summary) return null;
+  return {
+    // Node's spec reporter does not expose stable per-test names in its
+    // summary; compare the suite outcome rather than inventing test names.
+    tests: [{ name: "node:test suite", status: summary.failed > 0 ? "failed" : "passed" }],
+    passed: summary.passed,
+    failed: summary.failed,
+    durationMs,
+  };
 }
 
 async function runJest(repo: string): Promise<RunResult | null> {

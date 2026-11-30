@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+
 /** Offline intent routing. User text is data, never a shell command. */
 export interface IntentMatch {
   command: string;
@@ -68,6 +71,17 @@ export function matchIntent(text: string): IntentMatch | null {
 const NATURAL_TARGET = /^(everything|all|all checks|the (whole|entire) repo(sitory)?|my (whole |entire )?(repo(sitory)?|codebase|code)|this (repo(sitory)?|codebase|code)|engineering quality|full|complete)$/;
 const SECURITY_SCAN = /\b(vulnerabilit\w*|security|insecure|exploits?|attack surface)\b/;
 
+/** A real path must never be consumed as prose, even if it exists by a magic name. */
+function looksLikePath(arg: string): boolean {
+  if (!arg || arg.startsWith("-")) return false;
+  if (arg === "." || arg === ".." || arg.startsWith(".") || /[\\/:]/.test(arg)) return true;
+  try {
+    return fs.existsSync(path.resolve(arg));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Turn `pitstop find vulnerabilities` into a fixed `ask` argv. Only known
  * command names are left alone; natural language is never run through a shell.
@@ -81,6 +95,8 @@ export function rewriteNaturalLanguageArgs(args: string[], known: ReadonlySet<st
     const rest = args.slice(firstIndex + 1);
     const optionAt = rest.findIndex((arg) => arg.startsWith("-"));
     const leading = optionAt < 0 ? rest : rest.slice(0, optionAt);
+    // `pitstop scan src/security` and `pitstop scan .` are paths, not prose.
+    if (leading.some(looksLikePath)) return args;
     const words = leading.join(" ").trim().toLowerCase();
     const natural = words ? matchIntent(words) : null;
     const wholeRepository = NATURAL_TARGET.test(words) || SECURITY_SCAN.test(words) || natural?.args[0] === first;
@@ -89,7 +105,7 @@ export function rewriteNaturalLanguageArgs(args: string[], known: ReadonlySet<st
     }
     return args;
   }
-  if (knownSet.has(first)) return args;
+  if (knownSet.has(first) || looksLikePath(first)) return args;
   const tail = args.slice(firstIndex);
   const text = tail.filter((arg) => !arg.startsWith("-")).join(" ");
   if (!matchIntent(text)) return args;

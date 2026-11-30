@@ -114,6 +114,10 @@ function sectionExecutive(
   lines.push("**" + score.summary + "**");
   lines.push("");
   lines.push(
+    "> Relative to this repository, this scope and the rules in this report; a 100 here is not a\n> cross-repository grade or a certification.",
+  );
+  lines.push("");
+  lines.push(
     "The audit read " +
       report.coverage.indexed +
       " of " +
@@ -184,8 +188,13 @@ function sectionScope(report: AuditReport): string[] {
   lines.push(
     "| Field | Value |",
     "| --- | --- |",
+    "| Repository | " + cell(report.repo) + " |",
     "| Mode | " + report.mode + " |",
-    "| Scope | " + (report.coverage.scope.length > 0 ? report.coverage.scope.map(cell).join(", ") : "whole repository") + " |",
+    "| Scope | " +
+      (report.coverage.scope.length > 0
+        ? report.coverage.scope.map(cell).join(", ") + " (relative to the repository root)"
+        : "whole repository") +
+      " |",
     "| File budget | " + report.coverage.budget + " |",
     "| Complete file view | " +
       (report.coverage.wholeRepository ? "yes" : "no (" + cell(report.coverage.wholeRepositoryReason ?? "incomplete") + ")") +
@@ -321,7 +330,13 @@ function sectionProfile(report: AuditReport): string[] {
 
 function sectionScore(score: EngineeringScore, wholeRepository: boolean): string[] {
   const lines: string[] = [];
-  lines.push("**Overall: " + score.overall + "/100** " + bar(score.overall));
+  const overall = score.overall;
+  const scored = score.scored && overall !== null;
+  lines.push(
+    overall !== null
+      ? "**Overall: " + overall + "/100** " + bar(overall)
+      : "**Overall: not scored** — no auditable source files were indexed; a numeric score would be invented.",
+  );
   lines.push("");
   lines.push(
     "**Confidence:** " +
@@ -338,7 +353,9 @@ function sectionScore(score: EngineeringScore, wholeRepository: boolean): string
   }
   lines.push("");
   lines.push(
-    "The score starts at 100 per measured category. Each active finding deducts points by severity, confirmation and confidence, with diminishing returns inside a category so one noisy rule cannot dominate. Unmeasured categories are excluded and the remaining weights are re-normalised.",
+    scored
+      ? "The score starts at 100 per measured category. Each active finding deducts points by severity, confirmation and confidence, with diminishing returns inside a category so one noisy rule cannot dominate. Unmeasured categories are excluded and the remaining weights are re-normalised."
+      : "No numeric score is produced for an empty or unauditable repository. Index a supported source file or pass a scope with source before using a score threshold.",
   );
   if (!wholeRepository) {
     lines.push("");
@@ -356,7 +373,7 @@ function sectionScore(score: EngineeringScore, wholeRepository: boolean): string
         " | " +
         category.weight +
         " | " +
-        (category.measured ? category.score + "/100" : "not measured") +
+        (category.score === null ? "not scored" : category.measured ? category.score + "/100" : "not measured") +
         " | " +
         (category.measured ? "-" + category.deductionTotal : "0") +
         " | " +
@@ -862,19 +879,26 @@ export function renderAuditSummary(report: AuditReport): string {
   lines.push("Deep Codebase Intelligence · " + report.mode + " mode");
   lines.push("Repository: " + report.repo);
   lines.push("");
-  lines.push(
-    "Engineering Quality Score  " +
-      report.score.overall +
-      "/100  " +
-      bar(report.score.overall) +
-      "  " +
-      grade(report.score.overall) +
-      "  (" +
-      report.score.band +
-      ", " +
-      report.score.confidence +
-      " confidence)",
-  );
+  if (report.score.scored && report.score.overall !== null) {
+    lines.push(
+      "Engineering Quality Score  " +
+        report.score.overall +
+        "/100  " +
+        bar(report.score.overall) +
+        "  " +
+        grade(report.score.overall) +
+        "  (" +
+        report.score.band +
+        ", " +
+        report.score.confidence +
+        " confidence)",
+    );
+  } else {
+    lines.push("Engineering Quality Score  not scored — no auditable source files (no confidence, no band)");
+  }
+  if (report.score.scored && report.score.overall !== null) {
+    lines.push("Relative to this repository, scope and rule set — not a cross-repository grade.");
+  }
   lines.push("");
   lines.push(
     "Indexed " +
@@ -911,7 +935,7 @@ export function renderAuditSummary(report: AuditReport): string {
     lines.push("Suppressed: " + suppressed.length + " (visible in the full report and JSON; excluded from the score)");
   }
   lines.push("");
-  if (report.score.categories.some((category) => category.measured)) {
+  if (report.score.scored && report.score.categories.some((category) => category.measured)) {
     lines.push("Category scores:");
     for (const category of report.score.categories.filter((entry) => entry.measured)) {
       lines.push("  " + category.label.padEnd(30, " ") + String(category.score).padStart(5, " ") + "/100  (-" + category.deductionTotal + ")");

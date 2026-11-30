@@ -164,6 +164,7 @@ export async function runAudit(repoInput: string, options: AuditOptions): Promis
     parseFailures: parseFailureCount,
     unsupportedShare,
     incompletePenalty,
+    sourceFiles: index.files.length,
   });
   const coverage = buildCoverage(index, selected, mode, full, understanding, churn.churn !== null, warnings, scope, maxFiles);
   const risks = predictRisks({
@@ -620,16 +621,16 @@ function buildStrengths(
     });
   }
   if (selected.includes("testing") && index.tests.length > 0) {
-    const testRatio = index.testsByFile.size / Math.max(1, index.files.length - index.testsByFile.size);
+    const testRatio = index.testsByFile.size / Math.max(1, index.files.length);
     strengths.push({
       title: "A structural test suite is present",
       evidence:
         index.tests.length +
         " test declaration(s) across " +
         index.testsByFile.size +
-        " file(s); test-file ratio " +
-        Math.round(testRatio * 100) +
-        "%.",
+        " file(s); " +
+        Math.round(Math.min(1, testRatio) * 100) +
+        "% of indexed files contain tests.",
     });
   }
   if (completeView && selected.includes("security") && !findings.some((finding) => finding.category === "security")) {
@@ -956,10 +957,31 @@ function persistArtifacts(
     fs.writeFileSync(path.join(dir, "audit-latest.json"), json);
     fs.writeFileSync(path.join(dir, markdownName), renderMarkdown(report));
     fs.writeFileSync(path.join(dir, "audit-latest.md"), renderMarkdown(report));
+    pruneAuditHistory(dir, warnings);
     return { json: ".pitstop/" + jsonName, markdown: ".pitstop/" + markdownName };
   } catch (error) {
     warnings.push("Could not persist audit artifacts: " + (error as Error).message);
     return { json: "", markdown: "" };
+  }
+}
+
+const AUDIT_HISTORY_LIMIT = 20;
+
+/** Bound timestamped audit history; latest files and cache are never touched. */
+function pruneAuditHistory(dir: string, warnings: string[]): void {
+  try {
+    const history = fs
+      .readdirSync(dir)
+      .filter((name) => /^audit-\d{4}-\d{2}-\d{2}T.*\.json$/.test(name))
+      .sort();
+    for (const name of history.slice(0, Math.max(0, history.length - AUDIT_HISTORY_LIMIT))) {
+      const base = name.replace(/\.json$/, "");
+      for (const file of [name, base + ".md"]) {
+        try { fs.rmSync(path.join(dir, file), { force: true }); } catch { /* best effort */ }
+      }
+    }
+  } catch (error) {
+    warnings.push("Could not prune old audit artifacts: " + (error as Error).message);
   }
 }
 
@@ -981,10 +1003,6 @@ function verificationRisk(repo: string, full: FullScan): RiskPrediction {
     horizon: "short",
     relatedFindings: [],
   };
-}
-
-function humanize(rule: string): string {
-  return rule.replace(/-/g, " ").replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
 function unique<T>(values: T[]): T[] {

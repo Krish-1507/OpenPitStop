@@ -121,19 +121,23 @@ export interface CategoryScore {
   label: string;
   weight: number;
   measured: boolean;
-  score: number;
+  /** null means no evidence was available for this category; it is not a 100. */
+  score: number | null;
   deductionTotal: number;
   findingCount: number;
   note?: string;
 }
 
 export interface EngineeringScore {
-  overall: number;
+  /** null means no auditable source was indexed; an overall score would be invented. */
+  overall: number | null;
+  /** False when the repository had no auditable evidence to score. */
+  scored: boolean;
   /** 0..100 weight actually measured; unsupported categories are excluded. */
   measuredWeight: number;
   categories: CategoryScore[];
   deductions: ScoreDeduction[];
-  confidence: FindingConfidence;
+  confidence: FindingConfidence | "none";
   /** The honest precision band, e.g. "±0 (deterministic)" or "±11". */
   band: string;
   /** A disclosed ceiling when a confirmed severe finding makes a high score misleading. */
@@ -237,8 +241,6 @@ export interface AuditOptions {
   useCache?: boolean;
   /** Persist sealed artifacts under .pitstop/ (default true). */
   persist?: boolean;
-  /** Fail the process when a finding at or above this severity exists. */
-  failOn?: FindingSeverity;
 }
 
 export interface AuditRunResult {

@@ -16,22 +16,27 @@ export interface AnalyzerOptions {
 }
 
 /**
- * Run every analyzer. The four subprocess-bound analyzers (security audit,
- * tests, perf build, reliability suite runs) run in parallel — they spend their
- * time waiting on child processes, not on CPU. The static analyzers (graph,
- * duplication, a11y, devex) stay synchronous.
+ * Run every analyzer. Security and the build measurement can overlap static
+ * work, but tests and the reliability pass are deliberately sequenced after the
+ * build: a test suite that reads `dist/` must not race the build that rewrites
+ * it, and two copies of the same suite must not race each other (or a fixed
+ * test port). The reliability pass reuses the measured suite duration to avoid
+ * running a slow suite a second time.
  */
 export async function runAllAnalyzers(
   repo: string,
   opts: AnalyzerOptions = {},
 ): Promise<ScanResult> {
-  const [security, tests, perf, reliability, languageAnalysis] = await Promise.all([
+  const [security, perf, languageAnalysis] = await Promise.all([
     analyzeSecurity(repo),
-    analyzeTests(repo),
     analyzePerf(repo),
-    analyzeReliability(repo, { runs: opts.reliabilityRuns }),
     analyzeLanguages(repo),
   ]);
+  const tests = await analyzeTests(repo);
+  const reliability = await analyzeReliability(repo, {
+    runs: opts.reliabilityRuns,
+    ...(tests.durationMs > 0 ? { knownSuiteDurationMs: tests.durationMs } : {}),
+  });
   return {
     timestamp: new Date().toISOString(),
     repo,

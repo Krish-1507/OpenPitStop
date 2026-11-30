@@ -44,7 +44,7 @@ export interface EvalScenarioResult {
   negative: { total: number; triggered: EvalExpectation[] };
   findingCount: number;
   unexpected: number;
-  score: { value: number; min?: number; max?: number; passed: boolean };
+  score: { value: number | null; min?: number; max?: number; passed: boolean };
   disclosure: { expected: string; passed: boolean }[];
   checks: {
     reportStructure: boolean;
@@ -75,8 +75,11 @@ export interface AuditEvalReport {
     truePositives: number;
     falseNegatives: number;
     falsePositives: number;
+    findings: number;
     precision: number;
     recall: number;
+    /** Unexpected findings divided by all active findings. */
+    unexpectedRate: number;
   };
   warnings: string[];
   limits: string[];
@@ -123,7 +126,10 @@ export async function runAuditEval(repoRoot: string, options: AuditEvalOptions =
 
   const truePositives = scenarios.reduce((sum, scenario) => sum + scenario.positive.matched, 0);
   const falseNegatives = scenarios.reduce((sum, scenario) => sum + scenario.positive.missing.length, 0);
-  const falsePositives = scenarios.reduce((sum, scenario) => sum + scenario.negative.triggered.length, 0);
+  // Precision counts every active finding that was not consumed by a declared
+  // positive expectation, not only the negative controls.
+  const falsePositives = scenarios.reduce((sum, scenario) => sum + scenario.unexpected, 0);
+  const findings = scenarios.reduce((sum, scenario) => sum + scenario.findingCount, 0);
   const totals = {
     scenarios: scenarios.length,
     passed: scenarios.filter((scenario) => scenario.passed).length,
@@ -131,8 +137,10 @@ export async function runAuditEval(repoRoot: string, options: AuditEvalOptions =
     truePositives,
     falseNegatives,
     falsePositives,
+    findings,
     precision: truePositives + falsePositives === 0 ? 1 : round(truePositives / (truePositives + falsePositives)),
     recall: truePositives + falseNegatives === 0 ? 1 : round(truePositives / (truePositives + falseNegatives)),
+    unexpectedRate: findings === 0 ? 0 : round(falsePositives / findings),
   };
   const report: AuditEvalReport = {
     schemaVersion: 1,
@@ -145,7 +153,7 @@ export async function runAuditEval(repoRoot: string, options: AuditEvalOptions =
     warnings,
     limits: [
       "Fixtures are authored alongside the rules; a pass measures intended behaviour, not independent accuracy.",
-      "Precision counts only matched negative controls. Other unexpected findings are shown but not called false positives.",
+      "Precision counts every active finding not matched one-to-one to a declared positive expectation; negative controls are a separate check.",
       "Runtime and scores describe these small repositories and must not be extrapolated to large codebases.",
       "Scoring determinism is checked twice in this process; it does not prove stability across machines or Node versions.",
     ],
@@ -199,7 +207,8 @@ async function evaluateScenario(config: EvalScenarioConfig, repo: string): Promi
   const matchedPositive = new Set<number>();
   const missing: EvalExpectation[] = [];
   for (const expected of config.positive) {
-    const index = active.findIndex((finding) => matches(finding, expected));
+    // One-to-one: a duplicate finding cannot satisfy two expectations.
+    const index = active.findIndex((finding, position) => !matchedPositive.has(position) && matches(finding, expected));
     if (index === -1) missing.push(expected);
     else matchedPositive.add(index);
   }
@@ -207,17 +216,17 @@ async function evaluateScenario(config: EvalScenarioConfig, repo: string): Promi
   for (const expected of config.negative) {
     if (active.some((finding) => matches(finding, expected))) triggered.push(expected);
   }
-  const expectedKeys = new Set([...config.positive, ...config.negative].map(keyOf));
-  const unexpected = active.filter((finding) => !expectedKeys.has(keyOf(finding))).length;
+  const unexpected = active.filter((_finding, position) => !matchedPositive.has(position)).length;
 
   const structure = checkStructure(report);
   const deduplicated = checkDedup(active);
   const scoreTraceable = checkScoreTrace(report, config.mode);
   const deterministic = compareRuns(first.report, second.report);
   const withinBudget = config.maxFindings === undefined || active.length <= config.maxFindings;
+  const overall = report.score.overall;
   const scorePassed =
-    (!config.score || report.score.overall >= config.score.min) &&
-    (!config.score || report.score.overall <= config.score.max);
+    !config.score ||
+    (overall !== null && overall >= config.score.min && overall <= config.score.max);
   const disclosure = (config.disclose ?? []).map((expected) => {
     const language = report.coverage.languages.find(
       (entry) => entry.displayName.toLowerCase() === expected.language.toLowerCase() || entry.language.toLowerCase() === expected.language.toLowerCase(),
@@ -253,7 +262,7 @@ async function evaluateScenario(config: EvalScenarioConfig, repo: string): Promi
     findingCount: active.length,
     unexpected,
     score: {
-      value: report.score.overall,
+      value: overall,
       ...(config.score ? { min: config.score.min, max: config.score.max } : {}),
       passed: scorePassed,
     },
@@ -319,6 +328,7 @@ function checkScoreTrace(report: AuditReport, mode: AuditMode): boolean {
     measured: report.coverage.categoriesMeasured,
     mode,
     categoryNotes: Object.fromEntries(report.score.categories.map((category) => [category.category, category.note ?? ""])),
+    sourceFiles: report.coverage.sourceFiles,
   });
   if (recomputed.overall !== report.score.overall) return false;
   const deductionIds = new Set(report.score.deductions.map((entry) => entry.findingId));
@@ -348,13 +358,6 @@ function matches(finding: AuditFinding, expected: EvalExpectation): boolean {
     normalize(finding.location.file) === normalize(expected.file) &&
     (expected.symbol === undefined || finding.symbol === expected.symbol)
   );
-}
-
-function keyOf(expectation: EvalExpectation | AuditFinding): string {
-  if ("location" in expectation) {
-    return expectation.rule + "|" + normalize(expectation.location.file) + "|" + (expectation.symbol ?? "");
-  }
-  return expectation.rule + "|" + normalize(expectation.file) + "|" + (expectation.symbol ?? "");
 }
 
 function normalize(file: string): string {
@@ -408,9 +411,21 @@ export function renderEvalMarkdown(report: AuditEvalReport): string {
   lines.push("");
   lines.push("**Suite:** " + report.suite + " · **Scenarios:** " + report.totals.scenarios + " · **Result:** " + (report.pass ? "PASS" : "FAIL"));
   lines.push("");
-  lines.push("**Precision:** " + report.totals.precision + " · **Recall:** " + report.totals.recall);
+  lines.push(
+    "**Precision:** " +
+      report.totals.precision +
+      " · **Recall:** " +
+      report.totals.recall +
+      " · **Unexpected:** " +
+      report.totals.falsePositives +
+      "/" +
+      report.totals.findings +
+      " (" +
+      Math.round(report.totals.unexpectedRate * 100) +
+      "%)",
+  );
   lines.push("");
-  lines.push("| Scenario | Result | Recall | False positives | Score | Deterministic | Runtime |");
+  lines.push("| Scenario | Result | Recall | Unexpected | Score | Deterministic | Runtime |");
   lines.push("|---|---|---|---|---|---|---|");
   for (const scenario of report.scenarios) {
     lines.push(
@@ -423,9 +438,11 @@ export function renderEvalMarkdown(report: AuditEvalReport): string {
         "/" +
         scenario.positive.total +
         " | " +
-        scenario.negative.triggered.length +
+        scenario.unexpected +
+        "/" +
+        scenario.findingCount +
         " | " +
-        scenario.score.value +
+        (scenario.score.value === null ? "not scored" : scenario.score.value) +
         " | " +
         (scenario.checks.deterministic ? "yes" : "no") +
         " | " +

@@ -262,12 +262,15 @@ becoming a whole-repository run. `--json` returns the report model plus the CLI'
 artifact paths, fix-plan path (when requested) and run warnings. `--report <file>` also
 writes the Markdown to a chosen path.
 
-The exact printed JSON is sealed with `pitstop-canonical-sha256-v1`; editing it
-invalidates the digest. Because the shared seal excludes nested `evidence` fields, an
-audit report also carries a `contentDigest` over the full report, including each finding
-and risk evidence entry. Editing a finding excerpt therefore breaks `contentDigest` even
-though the top-level seal alone would not see that nested field. Older reports without
-`contentDigest` remain readable, and their top-level seal is still checked.
+The exact printed JSON is sealed with `pitstop-canonical-sha256-v2`; editing it
+invalidates the digest. v2 hashes nested `evidence` fields too, under both the shared seal
+and the audit `contentDigest`, so editing a finding excerpt is detected by either check.
+Older `-v1` reports remain readable; their top-level seal still excludes nested evidence and
+verification reports that limitation rather than implying full coverage.
+
+The seal is an unkeyed SHA-256 checksum: it is **tamper-evident** for accidental edits and
+honest verification, not tamper-proof against someone who can rewrite the report and
+recompute the digest. There is no secret key or signature.
 
 ## Fix plans are reviewed, isolated and verified
 

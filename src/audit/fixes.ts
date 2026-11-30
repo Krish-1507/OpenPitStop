@@ -99,7 +99,7 @@ export function createFixPlan(repo: string, report: AuditReport): { plan: AuditF
 export async function applyFixPlan(
   repo: string,
   planFile: string,
-  options: { confirmed: boolean; timeoutMs?: number },
+  options: { confirmed: boolean; timeoutMs?: number; keepWorktree?: boolean },
 ): Promise<FixApplyResult> {
   const planPath = path.resolve(repo, planFile);
   const plan = readPlan(planPath);
@@ -133,6 +133,12 @@ export async function applyFixPlan(
     return blocked(plan, "git worktree add failed: " + (add.stderr || add.stdout).slice(0, 800));
   }
 
+  // A git worktree has tracked source only; node_modules and .venv are
+  // gitignored. Link node_modules when the source tree has it so verification
+  // runs against the same dependencies instead of failing with ENOENT.
+  const dependenciesLinked = linkNodeModules(repo, worktree);
+
+  try {
   const applied: FixApplyResult["applied"] = [];
   const skipped: FixApplyResult["skipped"] = [];
   const byFile = new Map<string, PlannedPatch[]>();
@@ -212,6 +218,18 @@ export async function applyFixPlan(
 
   const steps: VerificationStep[] = [];
   for (const command of verification) {
+    if (!dependenciesLinked && /^(npm|npx|pnpm|yarn|bun)\b/.test(command) && fs.existsSync(path.join(repo, "package.json"))) {
+      steps.push({
+        name: command,
+        command,
+        status: "skipped",
+        code: -1,
+        durationMs: 0,
+        output:
+          "Not run: the isolated worktree has no installed node_modules (it is gitignored) and linking the source tree copy failed. Verification was not run rather than reported as a failure.",
+      });
+      continue;
+    }
     steps.push(await runVerification(command, worktree, options.timeoutMs ?? 180000));
   }
 
@@ -250,7 +268,7 @@ export async function applyFixPlan(
       useCache: false,
       persist: false,
     });
-    afterScore = after.report.score.overall;
+    if (after.report.score.scored && after.report.score.overall !== null) afterScore = after.report.score.overall;
     const afterComplete =
       after.report.coverage.wholeRepository === true &&
       Array.isArray(after.report.coverage.categoriesNotMeasured) &&
@@ -298,19 +316,34 @@ export async function applyFixPlan(
         : steps.some((step) => step.status === "passed")
           ? "verified"
           : "applied";
+  const cleanupError = options.keepWorktree ? null : removeWorktree(repo, worktree);
+  const baseNote = note || "No verification command ran; review the diff manually.";
   return {
     status,
     planId: plan.planId,
-    worktree,
+    ...(options.keepWorktree ? { worktree } : {}),
     applied,
     skipped,
     verification: steps,
     ...(afterScore !== undefined ? { afterScore } : {}),
-    ...(compared && baseline ? { beforeScore: baseline.score.overall } : {}),
+    ...(compared && baseline && baseline.score.scored && baseline.score.overall !== null
+      ? { beforeScore: baseline.score.overall }
+      : {}),
     resolvedFingerprints,
     regressions,
-    note: note || "No verification command ran; review the diff manually.",
+    note:
+      baseNote +
+      (cleanupError
+        ? " The isolated worktree could not be removed automatically: " + cleanupError
+        : options.keepWorktree
+          ? " The isolated worktree was kept because --keep-worktree was passed."
+          : " The isolated worktree was removed."),
   };
+  } finally {
+    // The isolated worktree is never allowed to accumulate: it is removed on
+    // success, failure and thrown errors unless --keep-worktree was explicit.
+    if (!options.keepWorktree) removeWorktree(repo, worktree);
+  }
 }
 
 function readPlan(file: string): AuditFixPlan {
@@ -384,12 +417,25 @@ function verificationPlan(repo: string): string[] {
 
 async function runVerification(command: string, cwd: string, timeoutMs: number): Promise<VerificationStep> {
   const started = Date.now();
-  const parts = command.trim().split(/\s+/);
-  const executable = parts[0];
-  if (!executable) {
-    return { name: command, command, status: "skipped", code: -1, durationMs: 0, output: "Empty command." };
+  const parts = splitCommand(command);
+  if (!parts || parts.length === 0) {
+    return {
+      name: command,
+      command,
+      status: "skipped",
+      code: -1,
+      durationMs: 0,
+      output: "Empty command or an unterminated quote; nothing was run.",
+    };
   }
-  const result = await safeExecAsync(executable, parts.slice(1), cwd, timeoutMs);
+  const executable = parts[0];
+  const bin = path.join(cwd, "node_modules", ".bin");
+  const env = {
+    ...process.env,
+    PATH: bin + path.delimiter + (process.env.PATH ?? ""),
+    Path: bin + path.delimiter + (process.env.Path ?? process.env.PATH ?? ""),
+  };
+  const result = await safeExecAsync(executable, parts.slice(1), cwd, timeoutMs, env);
   const output = redact((result.stdout + "\n" + result.stderr).trim().slice(-4000));
   return {
     name: command,
@@ -415,6 +461,73 @@ export function applyPatchToContent(content: string, patch: PlannedPatch): { ok:
   const replacement = patch.after === "" ? [] : patch.after.split(/\r?\n/);
   lines.splice(patch.startLine - 1, patch.endLine - patch.startLine + 1, ...replacement);
   return { ok: true, content: lines.join(eol) };
+}
+
+function linkNodeModules(repo: string, worktree: string): boolean {
+  const source = path.join(repo, "node_modules");
+  const target = path.join(worktree, "node_modules");
+  if (!fs.existsSync(source)) return false;
+  if (fs.existsSync(target)) return true;
+  try {
+    fs.symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeWorktree(repo: string, worktree: string): string | null {
+  if (!fs.existsSync(worktree)) return null;
+  const result = safeExec("git", ["-C", repo, "worktree", "remove", "--force", worktree], repo, 30000);
+  return result.code === 0 ? null : (result.stderr || result.stdout).trim().slice(0, 500) || "git worktree remove failed";
+}
+
+/** Split a command without a shell; quoted arguments stay one argv entry. */
+export function splitCommand(command: string): string[] | null {
+  const args: string[] = [];
+  const text = command.trim();
+  let current = "";
+  let quote: "'" | "\"" | null = null;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (quote) {
+      if (char === quote) {
+        quote = null;
+      } else if (char === "\\" && quote === "\"" && /["\\]/.test(text[index + 1] ?? "")) {
+        current += text[++index];
+      } else {
+        current += char;
+      }
+      continue;
+    }
+    if (char === "'" || char === "\"") {
+      quote = char;
+      continue;
+    }
+    if (char === "\\") {
+      const following = text[index + 1] ?? "";
+      // Escapes are only meaningful for whitespace and quotes; keep Windows
+      // paths such as C:\temp intact.
+      if (following && /[\s"'\\]/.test(following)) {
+        current += following;
+        index++;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (current) {
+        args.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (quote) return null;
+  if (current) args.push(current);
+  return args;
 }
 
 function samePath(left: string, right: string): boolean {

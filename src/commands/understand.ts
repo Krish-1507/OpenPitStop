@@ -28,7 +28,7 @@ export const understand = new Command("understand")
           `${chalk.bold("package manager:")} ${u.packageManager}`,
           `${chalk.bold("workspaces:")} ${
             u.workspaces
-              ? `${u.workspaces.manager}, ${u.workspaces.packages.length} package(s) — ${u.workspaces.patterns.join(", ")}`
+              ? `${u.workspaces.manager}, ${u.workspaces.packages.length} package(s) — ${u.workspaces.patterns.join(", ")}${u.workspaces.truncated ? chalk.yellow(" (truncated; package list incomplete)") : ""}`
               : chalk.dim("none declared")
           }`,
           `${chalk.bold("build systems:")} ${

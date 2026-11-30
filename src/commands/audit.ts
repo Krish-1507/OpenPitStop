@@ -41,6 +41,7 @@ export const audit = new Command("audit")
   .option("--report <file>", "also write the markdown report to this path")
   .option("--fix-plan", "write a sealed plan of deterministic patches (does not apply them)")
   .option("--apply <plan>", "apply a sealed fix plan in an isolated git worktree (requires the global --yes)")
+  .option("--keep-worktree", "keep the isolated worktree after --apply instead of removing it")
   .option("--fail-on <severity>", "exit 1 when an active finding is at or above this severity: critical, high, medium, low")
   .option("--no-cache", "ignore and do not write the local index cache")
   .option("--no-persist", "do not write the audit report, cache or baseline under .pitstop")
@@ -58,6 +59,7 @@ export const audit = new Command("audit")
         report?: string;
         fixPlan?: boolean;
         apply?: string;
+        keepWorktree?: boolean;
         yes?: boolean;
         failOn?: string;
         cache?: boolean;
@@ -91,7 +93,10 @@ export const audit = new Command("audit")
           }
           // A relative plan path is resolved against the audited repository, so
           // the path printed by --fix-plan works from any working directory.
-          const result = await applyFixPlan(repo, options.apply, { confirmed: true });
+          const result = await applyFixPlan(repo, options.apply, {
+            confirmed: true,
+            ...(options.keepWorktree ? { keepWorktree: true } : {}),
+          });
           if (options.json) {
             console.log(JSON.stringify(result, null, 2));
           } else {
