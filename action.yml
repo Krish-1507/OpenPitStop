@@ -45,6 +45,9 @@ runs:
   steps:
     - name: Run pitstop ci (report)
       id: pitstop-ci
+      # The complete scan already produces the same evidence; do not run two
+      # full repository passes when a scan gate is selected.
+      if: inputs.fail-on == '' && inputs.min-score == ''
       shell: bash
       continue-on-error: true
       env:
@@ -96,6 +99,11 @@ runs:
 
     - name: Compose gate comment
       shell: bash
+      env:
+        # Carry the process exit code, not only the JSON verdict: a ledger abort
+        # exits 3 and the scan payload still contains a gate object.
+        PITSTOP_CLASSIC_EXIT: ${{ steps.pitstop-gate.outputs.exit-code }}
+        PITSTOP_SCAN_EXIT: ${{ steps.pitstop-scan-gate.outputs.exit-code }}
       run: |
         set -e
         {
@@ -105,15 +113,16 @@ runs:
           gj="$RUNNER_TEMP/pitstop-gate.json"
           if [ -s "$gj" ] && jq -e . "$gj" > /dev/null 2>&1; then
             sg=0
+            ex="${PITSTOP_SCAN_EXIT:-${PITSTOP_CLASSIC_EXIT:-}}"
             if jq -e '.gate' "$gj" > /dev/null 2>&1; then
               sg=1
-              ex=$(jq -r '.gate.exitCode // "?"' "$gj")
+              if [ -z "$ex" ]; then ex=$(jq -r '.gate.exitCode // "?"' "$gj"); fi
               sc=$(jq -r 'if (.audit.score.overall | type) == "number" then .audit.score.overall else "not scored" end' "$gj")
               gr=$(jq -r 'if (.audit.score.overall | type) == "number" then .audit.score.band else "-" end' "$gj")
               iv="scan gate"
               reasons=$(jq -r '(.gate.reasons // []) | join("; ")' "$gj")
             else
-              ex=$(jq -r '.exitCode // "?"' "$gj")
+              if [ -z "$ex" ]; then ex=$(jq -r '.exitCode // "?"' "$gj"); fi
               sc=$(jq -r '.score // "-"' "$gj")
               gr=$(jq -r '.grade // "-"' "$gj")
               iv=$(jq -r '.integrity // "-"' "$gj")
@@ -137,6 +146,13 @@ runs:
             fi
             if [ -n "$reasons" ] && [ "$reasons" != "null" ]; then
               echo "- Reasons: ${reasons}"
+            fi
+            matrix=$(jq -r 'if (.checks | type) == "array" then .checks[] | "| \(.label) | \(.status) | \(.summary // "") |" else empty end' "$gj")
+            if [ -n "$matrix" ]; then
+              echo ""
+              echo "| Check | Status | Detail |"
+              echo "| --- | --- | --- |"
+              echo "$matrix"
             fi
             echo ""
           else

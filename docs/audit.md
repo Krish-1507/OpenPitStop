@@ -316,11 +316,13 @@ includes negative controls:
 | `unsupported-language` | a Go file beside a clean TypeScript control | detected with `semantic: lexical`; no invented findings |
 | `architecture-boundary` | forbidden import | a permitted import must not fire |
 
-Each scenario runs twice to check determinism, then verifies: positive recall, negative
-precision, maximum finding budget, score bounds, language disclosure, all fifteen sections,
-evidence completeness, deduplication and score traceability. The suite reports precision and
-recall as measured on these fixtures only. The fixtures are written by the same project as
-the rules; this is a regression suite, not an independent benchmark.
+Each scenario runs twice to check determinism, then verifies: positive recall, one-to-one
+precision (each active finding can satisfy at most one declared positive expectation, and
+unmatched findings are reported as unexpected), negative controls, maximum finding budget,
+score bounds, language disclosure, all fifteen sections, evidence completeness,
+deduplication and score traceability. The suite reports precision, recall and the unexpected
+rate as measured on these fixtures only. The fixtures are written by the same project as the
+rules; this is a regression suite, not an independent benchmark.
 
 ## Architecture and integration plan
 

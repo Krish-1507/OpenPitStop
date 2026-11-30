@@ -42,7 +42,7 @@ export const audit = new Command("audit")
   .option("--fix-plan", "write a sealed plan of deterministic patches (does not apply them)")
   .option("--apply <plan>", "apply a sealed fix plan in an isolated git worktree (requires the global --yes)")
   .option("--keep-worktree", "keep the isolated worktree after --apply instead of removing it")
-  .option("--fail-on <severity>", "exit 1 when an active finding is at or above this severity: critical, high, medium, low")
+  .option("--fail-on <severity>", "exit 1 when a confirmed active finding is at or above this severity: critical, high, medium, low")
   .option("--no-cache", "ignore and do not write the local index cache")
   .option("--no-persist", "do not write the audit report, cache or baseline under .pitstop")
   .option("--max-files <n>", "override the mode's file budget")
@@ -178,8 +178,21 @@ export const audit = new Command("audit")
           console.log("");
         }
 
-        if (failOn && result.report.findings.some((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved" && SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[failOn])) {
-          process.exitCode = 1;
+        if (failOn) {
+          const active = result.report.findings.filter(
+            (finding) =>
+              finding.lifecycle !== "suppressed" &&
+              finding.lifecycle !== "resolved" &&
+              // Match the complete scan gate: a guess never fails CI. Potential
+              // and unproven findings stay in the report and remain visible.
+              finding.confirmation !== "potential" &&
+              finding.confirmation !== "unproven",
+          );
+          const unscored =
+            !result.report.score.scored || result.report.coverage.sourceFiles === 0;
+          if (unscored || active.some((finding) => SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[failOn])) {
+            process.exitCode = 1;
+          }
         }
       } catch (error) {
         console.error(chalk.red("Audit failed: " + (error as Error).message));

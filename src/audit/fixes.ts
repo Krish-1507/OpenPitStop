@@ -478,6 +478,22 @@ function linkNodeModules(repo: string, worktree: string): boolean {
 
 function removeWorktree(repo: string, worktree: string): string | null {
   if (!fs.existsSync(worktree)) return null;
+  // Remove only the dependency link we created. `git worktree remove --force`
+  // must never recurse through a junction into the source node_modules.
+  const linked = path.join(worktree, "node_modules");
+  try {
+    const stat = fs.lstatSync(linked);
+    if (stat.isSymbolicLink()) {
+      if (process.platform === "win32") fs.rmdirSync(linked);
+      else fs.unlinkSync(linked);
+    }
+  } catch (error) {
+    // Missing is fine. A link we cannot unlink is not: git --force must not be
+    // allowed to recurse through it into the source dependencies.
+    if (fs.existsSync(linked)) {
+      return "could not unlink worktree dependencies: " + (error as Error).message;
+    }
+  }
   const result = safeExec("git", ["-C", repo, "worktree", "remove", "--force", worktree], repo, 30000);
   return result.code === 0 ? null : (result.stderr || result.stdout).trim().slice(0, 500) || "git worktree remove failed";
 }

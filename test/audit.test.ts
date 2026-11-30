@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { parseJsFile } from "../src/audit/jsParser.js";
 import { parsePythonFile } from "../src/audit/pythonIndex.js";
 import { parseGenericFile } from "../src/audit/genericIndex.js";
@@ -251,6 +253,23 @@ test("audit generic index: comment syntax never swallows another language's oper
     assert.ok(parsed.strings.some((entry) => entry.value === "https://api.internal.test/v1"), file);
     assert.equal(parsed.strings.some((entry) => entry.value.includes("comment.test")), false, file);
   }
+});
+
+test("audit --fail-on ignores potential/unproven but fails confirmed findings", () => {
+  const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const tsx = new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url).href;
+  const run = (failOn: string) =>
+    spawnSync(process.execPath, ["--import", tsx, cli, "audit", seeded, "--no-persist", "--fail-on", failOn], {
+      encoding: "utf8",
+      timeout: 120000,
+      windowsHide: true,
+    });
+  // This fixture has high/potential findings but no confirmed high finding.
+  const high = run("high");
+  assert.equal(high.status, 0, high.stdout + high.stderr);
+  // It does have confirmed medium findings, so the same tree fails there.
+  const medium = run("medium");
+  assert.equal(medium.status, 1, medium.stdout + medium.stderr);
 });
 
 test("audit never invents a 100/100 for an empty repository", async () => {

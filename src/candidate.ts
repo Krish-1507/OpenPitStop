@@ -49,8 +49,11 @@ export function captureCandidate(repo: string): CandidateBinding | null {
     });
     let clean = false;
     if (snapshot.head) {
+      // A loaded CI runner can take several seconds to answer `git status`.
+      // Treating that transient delay as "no binding" silently invalidates
+      // otherwise sealed evidence and makes the gate flaky.
       const status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).pitstop", ":(exclude)PITSTOP_*.md", ":(exclude)PITSTOP_*.html", ":(exclude)PITSTOP_*.svg"],
-        { cwd: repo, encoding: "utf8", timeout: 5000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        { cwd: repo, encoding: "utf8", timeout: 30000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
       clean = !status.trim();
     }
     const env = Object.entries(process.env).filter(([k]) => k.startsWith("PITSTOP_") || ["NODE_OPTIONS", "NODE_ENV"].includes(k)).sort();

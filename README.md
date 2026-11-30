@@ -149,9 +149,9 @@ strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 
 Every audit writes sealed evidence to `.pitstop/audit-latest.json` (unless `--no-persist`),
 maps every score point to a finding, and separates confirmed, potential and unproven
-claims. On `pitstop audit`, `--fail-on high` fails on any active finding at or above that
-severity, including potential/unproven claims; the complete `pitstop scan` gate is stricter
-and fails only confirmed active findings.
+claims. Both `pitstop audit --fail-on high` and the complete `pitstop scan --fail-on high`
+fail only confirmed active findings at or above that severity; potential/unproven findings
+remain visible in the report but are not treated as proof for a CI gate.
 Seals are unkeyed SHA-256 checksums: tamper-evident, not tamper-proof against someone who
 can rewrite the artifact and recompute the digest. The v2 seal covers nested evidence; v1
 legacy reports stay readable with that limitation stated explicitly.

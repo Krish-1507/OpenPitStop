@@ -72,8 +72,8 @@ All notable changes to this project are documented here.
   90-second `Launch Video.mp4` before the quickstart and adds a blunt maturity and
   limits section instead of implying field validation.
 - The audit index ignores dot-directories, preventing self-scans of `.tmp-dist`, `.pitstop`
-  and editor state, and aligns its benchmark/template/demo fixture exclusions with the
-  existing scan walker.
+  and editor state. It no longer special-cases this project's `bench`, `templates` or
+  `demo-repo` fixture names, so user code under those ordinary directories is audited.
 - Scope paths must resolve inside the repository; outside paths are rejected.
 - JavaScript/TypeScript `any` counting now includes parameter and return annotations, not
   only expressions in the function body.

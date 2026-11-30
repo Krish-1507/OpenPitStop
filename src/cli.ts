@@ -77,15 +77,15 @@ function friendlyCrash(kind: string, err: unknown): void {
   }
 }
 
-process.on("uncaughtException", (err) => {
-  friendlyCrash("crash", err);
+function fatal(kind: string, err: unknown): void {
+  friendlyCrash(kind, err);
   // 4 is reserved for an internal crash; 2 is a usage error; 1 is a gate fail.
-  process.exitCode = 4;
-});
-process.on("unhandledRejection", (err) => {
-  friendlyCrash("error", err);
-  process.exitCode = 4;
-});
+  // Exit immediately: a lingering spinner or child process can otherwise keep
+  // the event loop alive and turn a crash into a hung CI job.
+  process.exit(4);
+}
+process.on("uncaughtException", (err) => fatal("crash", err));
+process.on("unhandledRejection", (err) => fatal("error", err));
 
 function readVersion(): string {
   try {

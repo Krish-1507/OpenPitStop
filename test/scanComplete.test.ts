@@ -113,6 +113,27 @@ test("CI gate is opt-in, checks severities, failed checks and minimum score", ()
   const failClosed = evaluateScanGate(withoutChecks, { failOn: "low" });
   assert.equal(failClosed.passed, false);
   assert.match(failClosed.reasons.join("\n"), /failed or errored check/);
+
+  // A gate over an unsourceable tree has nothing to evaluate: it must fail,
+  // not pass because there are zero findings.
+  const unscored = emptyScan({
+    audit: { coverage: { sourceFiles: 0 }, score: { overall: null, scored: false }, findings: [] } as any,
+    checks: [],
+  });
+  const unscoredGate = evaluateScanGate(unscored, { failOn: "high" });
+  assert.equal(unscoredGate.passed, false);
+  assert.match(unscoredGate.reasons.join("\n"), /no auditable source files/);
+
+  // A pre-checks artifact can be missing fields buildScanChecks needs. That is
+  // a gate reason, not an uncaught internal crash.
+  const legacy = {
+    ...withoutChecks,
+    dependencyGraph: undefined,
+    checks: undefined,
+  } as any;
+  const malformed = evaluateScanGate(legacy, { failOn: "low" });
+  assert.equal(malformed.passed, false);
+  assert.match(malformed.reasons.join("\n"), /check matrix unavailable/);
 });
 
 test("reuse refreshes the live artifact without minting history, and retention is bounded", () => {

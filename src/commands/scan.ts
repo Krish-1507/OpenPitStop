@@ -574,6 +574,12 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
     );
     if (!result.audit) {
       reasons.push(`--fail-on ${options.failOn}: audit evidence is unavailable`);
+    } else if (result.audit.score?.scored !== true || (result.audit.coverage?.sourceFiles ?? 0) === 0) {
+      // An empty or unauditable tree has no findings to evaluate. Passing here
+      // would let a CI gate claim success on a repository it never scored.
+      reasons.push(
+        `--fail-on ${options.failOn}: no auditable source files, so the gate cannot be evaluated`,
+      );
     } else {
       const newOnly = options.failOn === "new";
       const hits = newOnly
@@ -597,17 +603,37 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
   }
 
   if (options.minScore !== undefined) {
-    if (!result.audit || result.audit.coverage.sourceFiles === 0 || !result.audit.score.scored || result.audit.score.overall === null) {
+    const overall = result.audit?.score?.overall;
+    if (
+      !result.audit ||
+      (result.audit.coverage?.sourceFiles ?? 0) === 0 ||
+      result.audit.score?.scored !== true ||
+      typeof overall !== "number"
+    ) {
       reasons.push(`--min-score ${options.minScore}: no auditable source files, so the score cannot be enforced`);
-    } else if (result.audit.score.overall < options.minScore) {
-      reasons.push(`--min-score ${options.minScore}: Engineering Quality Score is ${result.audit.score.overall}`);
+    } else if (overall < options.minScore) {
+      reasons.push(`--min-score ${options.minScore}: Engineering Quality Score is ${overall}`);
     }
   }
 
   if (options.failOn !== undefined || options.minScore !== undefined) {
     // A gate must fail closed. Programmatic callers and older baselines may not
     // carry a check matrix; reconstruct it rather than treating it as empty.
-    const checks = result.checks ?? buildScanChecks(result);
+    let checks = result.checks;
+    if (!checks) {
+      try {
+        checks = buildScanChecks(result);
+      } catch (error) {
+        // A reused or older artifact may not carry the fields the current
+        // matrix needs. That is a gate failure, not an exit-4 crash.
+        reasons.push(
+          "check matrix unavailable: " +
+            ((error as Error).message || "the persisted scan does not contain enough data") +
+            "; re-run `pitstop scan` without --reuse",
+        );
+        checks = [];
+      }
+    }
     const failed = checks.filter((check) => check.status === "failed" || check.status === "error");
     if (failed.length > 0) {
       reasons.push(

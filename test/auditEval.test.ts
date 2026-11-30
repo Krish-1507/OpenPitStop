@@ -12,8 +12,18 @@ test("audit evaluation suite: seeded defects, negative controls and report integ
   assert.equal(report.scenarios.length, 8);
   assert.equal(report.totals.failed, 0);
   assert.ok(report.totals.precision <= 1);
+  // Do not let the suite pass by finding everything: the current seeded run is
+  // precision 0.67 with 8/24 unexpected findings. This floor fails a regression
+  // that turns most active findings into noise.
+  assert.ok(
+    report.totals.precision >= 0.6,
+    `precision regressed to ${report.totals.precision}: ${report.totals.falsePositives} unexpected of ${report.totals.findings}`,
+  );
+  assert.ok(
+    report.totals.unexpectedRate <= 0.4,
+    `unexpected finding rate regressed to ${report.totals.unexpectedRate}`,
+  );
   assert.equal(report.totals.recall, 1);
-  assert.ok(report.totals.unexpectedRate >= 0);
   assert.match(evaluation.markdown, /Unexpected:/);
   assert.ok(report.totals.truePositives >= 10);
   assert.ok(report.scenarios.some((scenario) => scenario.negative.total > 0));

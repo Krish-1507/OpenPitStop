@@ -95,9 +95,10 @@ under `.pitstop/`; upload them as an artifact if you need the evidence after the
 | `version` | `latest` | Pin the CLI, e.g. `1.12.0`, for reproducible gates. |
 
 If `fail-on` or `min-score` is set, the action runs **one** `pitstop scan` gate with both
-controls and ignores `score`. Otherwise it runs the classic `pitstop gate --score` **legacy**
-path, retained for backward compatibility; new workflows should set `--fail-on` and/or
-`--min-score`. Mixing the two gates is intentionally not offered: two verdicts with
+controls and skips the separate `pitstop ci` report pass, so a full repository is not scanned
+twice. It ignores `score`. Otherwise it runs the classic `pitstop gate --score` **legacy**
+path, retained for backward compatibility; new workflows should set the `fail-on` and/or
+`min-score` inputs. Mixing the two gates is intentionally not offered: two verdicts with
 different exit-code semantics are how CI ends up believing the wrong one.
 
 ## The badge loop
