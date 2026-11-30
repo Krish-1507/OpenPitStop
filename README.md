@@ -55,12 +55,55 @@ npx openpitstop try .
 `try` runs the lighter checks and saves a baseline. It does not run the full test/build
 stack; duration depends on the repository and installed tools.
 
+### One command for the whole repository
+
+```bash
+pitstop scan .
+```
+
+`pitstop scan` sweeps the repository once and runs every check OpenPitStop has: dependency
+graph, static security, duplication, tests, reliability, accessibility, DevEx, typecheck,
+lint, and the deep engineering-quality audit. It prints a pass/fail/attention table, the
+OpenPitStop score and the Engineering Quality Score, then writes both JSON evidence
+(`.pitstop/scan-latest.json`) and a readable Markdown report (`.pitstop/scan-latest.md`).
+Use `--report <file>` to choose the Markdown path, `--json` for automation, and `--reuse`
+only when the sealed baseline still matches the current inputs.
+
+A skipped check is never counted as passed. Missing tools, an unreadable manifest or a
+failed analyzer stay visible with their reason, and the audit lowers its confidence and
+widens its band instead of calling the repository clean.
+
+Natural language works without memorizing commands:
+
+```bash
+pitstop find vulnerabilities
+pitstop scan everything
+pitstop audit engineering quality
+```
+
+These route through the same fixed, local command builder as `pitstop ask`; they never
+execute shell text. Use `pitstop ask "<request>" --dry-run` to preview a side-effecting
+request, or `pitstop <command> --help` for the exact options.
+
+### Keep OpenPitStop current
+
+```bash
+pitstop update            # install the latest npm release
+pitstop update --check    # check without installing
+pitstop-update            # standalone binary, same behavior
+```
+
+When the installed version is already current, the command prints exactly
+`You're up to date with OpenPitStop!!`. Updates install the global npm package and verify
+the installed version before reporting success; `--dry-run`, `--json`, `--tag` and
+`--registry` are available for automation.
+
 ### Check at three depths
 
 | Command | Runs | Honest limit |
 |---|---|---|
 | `pitstop check quick .` | Project understanding, dependency graph, static security, duplication, accessibility, DevEx | Tests, build and flaky detection are reported as skipped |
-| `pitstop check deep .` | The full `pitstop scan` stack | Missing tools/layers remain visible as skipped |
+| `pitstop check deep .` | The full analyzer scan: dependency graph, security, duplication, tests, reliability, accessibility and DevEx | Missing tools/layers remain visible as skipped; run `pitstop scan` for the complete scan plus deep audit and typecheck/lint |
 | `pitstop check ship .` | Deep scan plus typecheck, lint, build, verification stack and strict gate | Insufficient evidence returns a nonzero exit; it is never presented as ready |
 
 Every check writes sealed evidence to `.pitstop/check-latest.json`, explains the highest
@@ -73,7 +116,7 @@ strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 
 | Command | Runs | Honest limit |
 |---|---|---|
-| `pitstop audit .` | Repository index, eight measured areas, traceable Engineering Quality Score, risk predictions and a 15-section report | Static patterns, not runtime proof; unsupported languages are disclosed, never called clean |
+| `pitstop audit .` | Repository index, eight measured areas, traceable Engineering Quality Score, risk predictions and a 15-section report | Static patterns, not runtime proof; every non-JS/Python source language gets lexical rules only, disclosed as such and never called clean |
 | `pitstop audit . --mode quick` | Fast index and rules pass | Security, git churn and full analyzers are skipped; the report says so |
 | `pitstop audit . --mode full` | Deep pass plus existing security/test/reliability/build analyzers | May execute the project's test/build scripts; not a penetration test, coverage run or certification |
 | `pitstop audit . --fix-plan` | A sealed, line-checked plan of deterministic patches | Nothing is edited; apply in an isolated worktree with `--yes` |
@@ -90,9 +133,13 @@ claims. `--fail-on high` makes CI fail on an active finding at or above that sev
 | `pitstop languages .` | Detection, parser, analyzer, test/build, framework and verification support per language | `Parsed` is not `Analyzed`; `Verified` is never inferred. [Details](docs/languages.md) |
 | `pitstop map .` | Candidate routes, entry points, auth/data-path evidence and infrastructure | Routes and path labels are leads, not live reachability or permission proof |
 
-JavaScript/TypeScript use Babel, Python uses its AST in an isolated process, and other
-languages use Tree-sitter when the user installs a grammar or an explicitly labeled
-heuristic when they do not. Missing grammars and tools stay visible.
+JavaScript/TypeScript use Babel, Python uses an indentation-aware lexical index, and every
+other recognized source language is indexed lexically by the audit: string/number
+literals, hardcoded URLs and paths, repeated magic numbers, long lines and comment
+stripping, with **no AST, call graph or language-specific semantics**. The broader
+`pitstop languages` capability uses Tree-sitter or an explicitly labeled heuristic when a
+grammar is installed; that is separate from the audit and is never implied by it. Missing
+grammars and tools stay visible.
 
 Install the slash command into your coding CLI, then speak naturally:
 
@@ -115,6 +162,8 @@ Then say what you need:
 
 | Your request | PitStop runs internally |
 |---|---|
+| `pitstop find vulnerabilities` | Complete repository scan, including the deep audit |
+| `pitstop scan everything` | Same complete scan; no `ask` prefix needed |
 | `pitstop ask "check the security of this app"` | Static security review; no app boot |
 | `pitstop ask "check tests types lint and build"` | Discovered verification layers, with failure diagnosis |
 | `pitstop ask "review my changes"` | Repo understanding → architecture → verification stack → evidence gate |
@@ -125,8 +174,10 @@ Then say what you need:
 
 The router runs locally and makes **no LLM call**. It recognizes common requests; it is
 not a general language model. Unknown requests and unsupported constraints run nothing.
-Use `--dry-run` to preview, `--repo ./app` to select a repository, or `--json` for a
-machine-readable routing preview. The executed command's exit code is preserved.
+The same router accepts an unknown first phrase directly (`pitstop find vulnerabilities`)
+and rewrites it to a fixed `ask` argv; it never runs shell text. Use `--dry-run` to preview,
+`--repo ./app` to select a repository, or `--json` for a machine-readable routing preview.
+The executed command's exit code is preserved.
 
 Actions that write source, launch a paid agent, install integrations, or actively attack
 an app are previewed until you add `--execute`:
@@ -420,7 +471,7 @@ extension integration. [Installer targets](src/installer/targets.ts).
 
 | Job | Commands |
 |---|---|
-| Start and navigate | bare `pitstop`, `check`, `audit`, `ask`, `next`, `try`, `demo` |
+| Start and navigate | bare `pitstop`, `check`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
 | Understand, map and plan | `understand`, `languages`, `map`, `impact`, `plan`, `architecture-check`, `memory` |
 | Measure and diagnose | `scan`, `check`, `audit`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench` |
 | Triage findings | `inspect`, `suppress` |
@@ -451,7 +502,7 @@ remain useful alongside it; the project does not claim universal detection super
 | [Aider](https://aider.chat/docs/repomap.html) | AI coding with repository maps and relevant context | A host editing agent; PitStop adds independently executed checks around its changes. |
 
 Research checked **2026-09-25** against the linked primary sources; the command surface was
-re-verified for **2026-11-26** (1.11.0). This is a capability comparison, not a benchmark.
+re-verified for **2026-11-30** (1.12.0). This is a capability comparison, not a benchmark.
 [Detailed audit, research and next milestones](docs/engineering-review.md).
 
 ## Architecture and limits

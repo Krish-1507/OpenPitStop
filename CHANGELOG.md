@@ -2,10 +2,28 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [1.12.0] - 2026-11-30
 
 ### Added
 
+- `pitstop scan` is now the complete repository sweep: existing analyzers, dependency graph,
+  security, duplication, tests, reliability, accessibility, DevEx, typecheck, lint, and the
+  deep engineering-quality audit in one run. It prints a pass/fail/attention check matrix and
+  writes sealed JSON plus a readable `.pitstop/scan-latest.md`; `--report`, `--json` and
+  `--reuse` are available. Analyzer or audit failures become visible checks, never a silent
+  pass or a crashed scan.
+- Universal source-language audit coverage. Beyond JavaScript/TypeScript (Babel) and Python
+  (lexical), every recognized source language is now indexed lexically for comment/string/
+  number shapes, hardcoded URLs and paths, repeated magic numbers and long lines. Coverage
+  labels these `semantic: "lexical"` and explicitly states that no AST, call graph, route
+  graph or language-specific semantics exist. Known adapters keep their real language label.
+- Natural language at the top level: `pitstop find vulnerabilities`, `pitstop scan everything`
+  and `pitstop audit engineering quality` route through a fixed local argv builder. Unknown
+  phrases become `ask` only when the intent router recognizes them; shell text is never run.
+- `pitstop update` and the standalone `pitstop-update` binary check the npm registry, install
+  the latest global package, verify the installed version, and print exactly
+  `You're up to date with OpenPitStop!!` when current. `--check`, `--json`, `--force`,
+  `--dry-run`, `--tag` and `--registry` are supported.
 - `pitstop audit`: a whole-repository Deep Codebase Intelligence review that runs beside
   the five existing phases rather than replacing them. It builds a cached repository index,
   measures correctness, maintainability, architecture, performance, readability, type safety,
@@ -31,7 +49,10 @@ All notable changes to this project are documented here.
   expectations and negative controls; it checks recall, precision, score bounds, coverage
   disclosure, all 15 sections, evidence completeness, deduplication, score traceability and
   determinism.
-- `test/audit.test.ts`, `test/auditEval.test.ts` and [the audit guide](docs/audit.md).
+- `test/audit.test.ts`, `test/auditEval.test.ts`, `test/scanComplete.test.ts`,
+  `test/update.test.ts` and [the audit guide](docs/audit.md).
+- The audit score confidence now accounts for unreadable files/directories, budget skips,
+  security fallback and truncated duplication, not only parser and language gaps.
 
 ### Changed
 

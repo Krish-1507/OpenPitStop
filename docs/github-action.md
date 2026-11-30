@@ -73,7 +73,7 @@ The action keeps the legacy gate for compatibility, so an `UNPROVEN` result can 
 | Input | Default | Purpose |
 |---|---|---|
 | `score` | `60` | Minimum OpenPitStop Score to pass (`0` disables the check). |
-| `version` | `latest` | Pin the CLI, e.g. `1.11.0`, for reproducible gates. |
+| `version` | `latest` | Pin the CLI, e.g. `1.12.0`, for reproducible gates. |
 
 ## The badge loop
 

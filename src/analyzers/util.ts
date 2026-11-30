@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { detectLanguageFrom } from "../languages/adapters.js";
+import { isGenericSourcePath } from "../languages/source.js";
 import type { Language } from "../languages/types.js";
 
 export type { Language } from "../languages/types.js";
@@ -245,11 +246,15 @@ export function lineOf(content: string, index: number): number {
 }
 
 export function detectLanguage(repo: string): Language {
-  return detectLanguageFrom(
+  const known = detectLanguageFrom(
     (relativePath) => fs.existsSync(path.join(repo, relativePath)),
     // .NET projects are commonly nested in src/ folders, so probe the tree.
     (extensions) => walkFiles(repo, extensions).length > 0,
   );
+  if (known !== "unknown") return known;
+  // A repository in any other source language is still a real project: the
+  // audit indexes it lexically instead of pretending no code was found.
+  return walkFilesMatching(repo, isGenericSourcePath).length > 0 ? "other" : "unknown";
 }
 
 const IGNORE_DIRS = new Set([
@@ -286,7 +291,7 @@ export function newestModifiedFile(root: string): { file: string; mtimeMs: numbe
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        if (IGNORE_DIRS.has(e.name) || e.name.startsWith(".")) continue;
+        if (IGNORE_DIRS.has(e.name) || e.name.startsWith(".") || e.name.startsWith("pytest-cache-files-")) continue;
         stack.push(path.join(dir, e.name));
       } else if (e.isFile()) {
         try {
@@ -304,6 +309,12 @@ export function newestModifiedFile(root: string): { file: string; mtimeMs: numbe
 }
 
 export function walkFiles(root: string, exts: string[]): string[] {
+  const wanted = new Set(exts.map((ext) => ext.toLowerCase()));
+  return walkFilesMatching(root, (relative) => wanted.has(path.extname(relative).toLowerCase()));
+}
+
+/** Walk the same tree with an arbitrary source-file predicate. */
+export function walkFilesMatching(root: string, match: (relativePath: string) => boolean): string[] {
   const out: string[] = [];
   const stack = [root];
   while (stack.length) {
@@ -316,10 +327,11 @@ export function walkFiles(root: string, exts: string[]): string[] {
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        if (IGNORE_DIRS.has(e.name) || e.name.startsWith(".")) continue;
+        if (IGNORE_DIRS.has(e.name) || e.name.startsWith(".") || e.name.startsWith("pytest-cache-files-")) continue;
         stack.push(path.join(dir, e.name));
       } else if (e.isFile()) {
-        if (exts.includes(path.extname(e.name))) out.push(path.join(dir, e.name));
+        const abs = path.join(dir, e.name);
+        if (match(path.relative(root, abs).replace(/\\/g, "/"))) out.push(abs);
       }
     }
   }

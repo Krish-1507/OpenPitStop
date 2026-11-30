@@ -161,15 +161,27 @@ export interface PythonFileIndex {
   usedNames: string[];
 }
 
+export interface GenericFileIndex {
+  file: string;
+  lines: number;
+  strings: JsLiteral[];
+  numbers: JsNumber[];
+  longLines: { line: number; length: number }[];
+  commentLines: number;
+}
+
 export interface AuditSourceFile {
   /** Repo-relative, forward-slash path. */
   file: string;
   abs: string;
   language: Language;
+  /** Human language label for generic files (Go, Zig, Shell, ...). */
+  languageHint?: string;
   content: string;
   lines: number;
   js?: JsFileIndex;
   python?: PythonFileIndex;
+  generic?: GenericFileIndex;
 }
 
 export interface ExecutionStep {

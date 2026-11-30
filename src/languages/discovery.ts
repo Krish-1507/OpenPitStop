@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { INFRASTRUCTURE_ADAPTERS, LANGUAGE_ADAPTERS, adapterFor, languageForExtension } from "./adapters.js";
-import { detectLanguage, walkFiles } from "../analyzers/util.js";
+import { detectLanguage, walkFiles, walkFilesMatching } from "../analyzers/util.js";
+import { genericLanguageName, isGenericSourcePath } from "./source.js";
 import type { DetectedInfrastructure, DetectedLanguage, Language } from "./types.js";
 
 export const LANGUAGE_FILE_LIMIT = 80;
@@ -32,6 +33,28 @@ export function discoverLanguages(repoInput: string): {
       files: files.length,
       evidence: [...evidence, ...(files.length > 0 ? [`${files.length} source file(s)`] : [])],
       primary: primary === adapter.id,
+    });
+  }
+  const generic = walkFilesMatching(repo, (file) => isGenericSourcePath(file) && !isGeneratedSource(file));
+  if (generic.length > 0) {
+    const labels = new Map<string, number>();
+    for (const file of generic) {
+      const name = genericLanguageName(file);
+      labels.set(name, (labels.get(name) ?? 0) + 1);
+    }
+    const evidence = [
+      `${generic.length} lexically indexed source file(s)`,
+      ...[...labels.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 8)
+        .map(([name, count]) => `${count} ${name} file(s)`),
+    ];
+    languages.push({
+      id: "other",
+      displayName: "Other source languages",
+      files: generic.length,
+      evidence,
+      primary: primary === "other",
     });
   }
   // Keep the historical unknown result: no marker and no recognized sources.

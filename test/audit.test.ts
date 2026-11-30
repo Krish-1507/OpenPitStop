@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseJsFile } from "../src/audit/jsParser.js";
 import { parsePythonFile } from "../src/audit/pythonIndex.js";
+import { parseGenericFile } from "../src/audit/genericIndex.js";
 import { runAudit } from "../src/audit/run.js";
 import { renderAuditSummary, renderMarkdown } from "../src/audit/report.js";
 import { grade, scoreFindings } from "../src/audit/score.js";
@@ -214,6 +215,43 @@ test("audit python index: broad except and loop calls are recorded, but not call
   assert.ok(parsed.functions[0]?.inLoopCalls.some((call) => call.name === "db.find_many"));
 });
 
+test("audit generic index: preprocessor literals are kept and VB/Rust quotes are not misread", () => {
+  const header = parseGenericFile("config.h", '#define API_URL "https://api.internal.test/v1"\n');
+  assert.ok(header.strings.some((entry) => entry.value === "https://api.internal.test/v1"));
+
+  const vb = parseGenericFile("Form.vb", '\' see https://comment.test\nDim url = "https://api.internal.test"\n');
+  assert.deepEqual(vb.strings.map((entry) => entry.value), ["https://api.internal.test"]);
+
+  const rust = parseGenericFile("lib.rs", "fn borrow<'a>(value: &'a str) -> &'a str { value }\n");
+  assert.equal(rust.strings.length, 0);
+});
+
+test("audit generic index: numbers inside quoted text are not code magic numbers", () => {
+  const parsed = parseGenericFile(
+    "main.go",
+    ['const timeout = 30', 'const version = "v1.2.3"', 'const endpoint = "https://api.internal.test:8080/v1"'].join("\n") + "\n",
+  );
+  assert.deepEqual(parsed.numbers.map((entry) => entry.value), [30]);
+});
+
+test("audit generic index: comment syntax never swallows another language's operators", () => {
+  const cases: [string, string[]][] = [
+    ["deploy.sh", ['URL="https://api.internal.test/v1"', 'for f in /*; do echo "$f"; done']],
+    ["script.pl", ['my $x = $a // $b;', 'my $url = "https://api.internal.test/v1";']],
+    ["core.clj", ['#{1 2 3}', '(def url "https://api.internal.test/v1")']],
+    ["person.erl", ["-record(person, {name}).", "%% https://comment.test", 'Url = "https://api.internal.test/v1".']],
+    ["main.f90", ["! https://comment.test", 'url = "https://api.internal.test/v1"']],
+    ["query.sql", ["/* https://comment.test */", "SELECT 'https://api.internal.test/v1';"]],
+    ["module.lua", ['local s = "https://api.internal.test/v1" -- comment', "local t = a // b"]],
+    ["design.v", ["/* https://comment.test */", 'string url = "https://api.internal.test/v1";']],
+  ];
+  for (const [file, lines] of cases) {
+    const parsed = parseGenericFile(file, lines.join("\n") + "\n");
+    assert.ok(parsed.strings.some((entry) => entry.value === "https://api.internal.test/v1"), file);
+    assert.equal(parsed.strings.some((entry) => entry.value.includes("comment.test")), false, file);
+  }
+});
+
 test("audit deep: seeded defects are found with evidence, a score and 15 report sections", async () => {
   const result = await runAudit(seeded, { mode: "deep", scope: [], useCache: false, persist: false });
   const rules = new Set(result.report.findings.map((finding) => finding.rule));
@@ -304,14 +342,48 @@ test("audit loop calls: an Array.find is not a database call, but db.find still 
   }
 });
 
-test("audit coverage: unsupported languages are disclosed as semantic none and never invented", async () => {
+test("audit coverage: non-JS/Python languages are disclosed as lexical and never invented", async () => {
   const result = await runAudit(unsupported, { mode: "deep", scope: [], useCache: false, persist: false });
   const go = result.report.coverage.languages.find((language) => language.language === "go");
   assert.ok(go);
-  assert.equal(go.semantic, "none");
+  assert.equal(go.semantic, "lexical");
+  assert.match(go.note, /no AST, call graph or language-specific semantics/);
   assert.equal(result.report.findings.filter((finding) => finding.location.file.endsWith(".go")).length, 0);
 });
 
+test("audit generic languages: every source language gets honest lexical rules", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-audit-generic-"));
+  try {
+    const long = "const value = " + "1 + ".repeat(160) + "1;";
+    fs.writeFileSync(path.join(repo, "a.zig"), [
+      'const endpoint = "https://api.production.example.net/v1/orders";',
+      'const local = "C:\\Users\\alice\\data\\config.json";',
+      long,
+      'pub fn main() void { _ = endpoint; _ = local; }',
+    ].join("\n"));
+    fs.writeFileSync(path.join(repo, "b.sh"), [
+      "#!/usr/bin/env bash",
+      'BASE="https://api.production.example.net/v1/orders"',
+      'echo "$BASE"',
+    ].join("\n"));
+    fs.writeFileSync(path.join(repo, "notes.txt"), "https://api.production.example.net/v1/orders\n");
+    const result = await runAudit(repo, { mode: "deep", scope: [], useCache: false, persist: false });
+    const labels = result.report.coverage.languages.map((language) => language.displayName);
+    assert.ok(labels.includes("Zig"));
+    assert.ok(labels.includes("Shell"));
+    assert.equal(labels.includes("Text"), false, "documentation is not source code");
+    assert.ok(result.report.coverage.languages.every((language) => language.semantic === "lexical"));
+    const url = result.report.findings.find((finding) => finding.rule === "hardcoded-url");
+    assert.ok(url);
+    assert.equal(url.confirmation, "potential");
+    assert.equal(url.confidence, "medium");
+    assert.ok(result.report.findings.some((finding) => finding.rule === "hardcoded-absolute-path"));
+    assert.ok(result.report.findings.some((finding) => finding.rule === "long-line"));
+    assert.equal(result.report.findings.some((finding) => finding.rule === "any-usage"), false);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
 test("audit scope and file budget are honest about what was skipped", async () => {
   const result = await runAudit(seeded, { mode: "deep", scope: ["src"], useCache: false, persist: false, maxFiles: 1 });
   assert.equal(result.report.coverage.indexed, 1);
@@ -370,7 +442,7 @@ test("audit completeness: a truncated duplication scan blocks a clean whole-repo
   }
 });
 
-test("audit large mixed repository: budget is enforced and unsupported files are counted", async () => {
+test("audit large mixed repository: budget is enforced and non-JS/Python files are counted", async () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-audit-large-"));
   try {
     fs.mkdirSync(path.join(repo, "src"), { recursive: true });
@@ -399,7 +471,7 @@ test("audit large mixed repository: budget is enforced and unsupported files are
     assert.ok(result.report.findings.every((finding) => finding.location.file.endsWith(".ts")));
     const go = result.report.coverage.languages.find((language) => language.language === "go");
     assert.ok(go);
-    assert.equal(go.semantic, "none");
+    assert.equal(go.semantic, "lexical");
     assert.equal(go.files, 5);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
@@ -739,4 +811,15 @@ test("audit score: traceable deductions and a disclosed severity cap", () => {
   const empty = scoreFindings({ findings: [], measured: ["correctness", "testing"], mode: "deep" });
   assert.equal(empty.overall, 100);
   assert.equal(empty.deductions.length, 0);
+  assert.equal(empty.confidence, "high");
+
+  const incomplete = scoreFindings({
+    findings: [],
+    measured: ["correctness", "testing"],
+    mode: "deep",
+    incompletePenalty: 0.35,
+  });
+  assert.equal(incomplete.overall, 100);
+  assert.notEqual(incomplete.confidence, "high");
+  assert.ok(Number(incomplete.band.slice(1)) > Number(empty.band.slice(1)));
 });

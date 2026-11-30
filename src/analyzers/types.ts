@@ -238,6 +238,18 @@ export interface DismissedFinding {
   suppression: import("../findings/suppressions.js").Suppression;
 }
 
+export type ScanCheckStatus = "passed" | "failed" | "attention" | "skipped" | "error" | "not-run";
+
+/** One row of the consolidated pass/fail matrix printed by `pitstop scan`. */
+export interface ScanCheck {
+  id: string;
+  label: string;
+  status: ScanCheckStatus;
+  summary: string;
+  detail?: string;
+  durationMs?: number;
+}
+
 export interface ScanResult {
   /** Suppressed/accepted findings stay visible here and never affect the active score. */
   dismissed?: DismissedFinding[];
@@ -247,6 +259,12 @@ export interface ScanResult {
   repo: string;
   /** `try` was produced by the quick `pitstop try` pass (tests/perf/reliability intentionally skipped). */
   mode?: "full" | "try";
+  /** Present when the caller requested the complete scan (CLI `pitstop scan`). */
+  audit?: import("../audit/types.js").AuditReport;
+  /** Typecheck/lint verification evidence collected by the complete scan. */
+  verification?: import("../verify/stack.js").StackResult;
+  /** Consolidated checks from every analyzer and the deep audit. */
+  checks?: ScanCheck[];
   language: Language;
   dependencyGraph: DependencyGraphResult;
   security: SecurityResult;

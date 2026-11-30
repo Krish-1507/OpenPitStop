@@ -140,6 +140,7 @@ export function analyzeRules(ctx: RuleContext): AuditFinding[] {
   runDuplication(ctx, push);
   runUnusedExports(ctx, push);
   runArchitecture(ctx, push);
+  runGenericFileRules(ctx, push);
   runSyncIoInPaths(ctx, push);
   runRepeatedCalls(ctx, push);
   runRegexRules(ctx, push);
@@ -272,6 +273,7 @@ function capPerRule(findings: AuditFinding[]): {
     "skipped-tests": 25,
     "magic-number": 20,
     "hardcoded-url": 20,
+    "long-line": 30,
     "security-static": 80,
   };
   const totals = new Map<string, number>();
@@ -1425,17 +1427,54 @@ function riskyRegex(pattern: string): boolean {
   return /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*]/.test(pattern) || /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\{\d+,\d*\}/.test(pattern);
 }
 
+function runGenericFileRules(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+  for (const file of ctx.index.files) {
+    if (!file.generic || isTestFile(file.file)) continue;
+    const longLine = file.generic.longLines[0];
+    if (!longLine) continue;
+    const excerpt = (file.content.split(/\r?\n/)[longLine.line - 1] ?? "").slice(0, 160);
+    push({
+      rule: "long-line",
+      category: "readability",
+      subcategory: "long-line",
+      title: "Source line is " + longLine.length + " characters long",
+      explanation:
+        "Line " + longLine.line + " of " + file.file + " is " + longLine.length +
+        " characters. Long lines hide nested expressions and make review and diffing harder; this is measured from the source text.",
+      file: file.file,
+      line: longLine.line,
+      endLine: longLine.line,
+      severity: "low",
+      confidence: "high",
+      confirmation: "confirmed",
+      impact: "Reviewers must scroll horizontally and diffs become harder to attribute.",
+      why: "The physical line crosses the 300-character readability threshold after comments are removed.",
+      evidence: [{ source: "source", detail: "measured line length: " + longLine.length, excerpt }],
+      suggestion: {
+        summary: "Wrap the expression at a natural boundary or extract a named value.",
+        change: "Split the argument/property chain or move the repeated expression into a clearly named local variable.",
+        tradeoffs: "Wrapping can add noise when the expression is a single generated or data-heavy literal; prefer extraction only when it has a nameable meaning.",
+        effort: "small",
+        autoFixable: false,
+      },
+      tags: ["readability"],
+    });
+  }
+}
+
 function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
   const urls = new Map<string, { file: string; line: number }[]>();
-  const paths: { file: string; line: number; value: string }[] = [];
+  const paths: { file: string; line: number; value: string; generic?: boolean }[] = [];
   const numbers = new Map<number, { file: string; line: number }[]>();
   const contentByFile = new Map(ctx.index.files.map((file) => [file.file, file.content]));
+  const genericFiles = new Set(ctx.index.files.filter((file) => file.generic).map((file) => file.file));
 
   for (const file of ctx.index.files) {
     if (isTestFile(file.file)) continue;
-    const strings = file.js?.strings ?? file.python?.strings ?? [];
+    const lexical = Boolean(file.generic);
+    const strings = file.js?.strings ?? file.python?.strings ?? file.generic?.strings ?? [];
     for (const entry of strings) {
-      if (!entry.inFunction) continue;
+      if (!lexical && !entry.inFunction) continue;
       if (/^https?:\/\//.test(entry.value)) {
         if (/localhost|127\.0\.0\.1|0\.0\.0\.0|example\.(com|org)|schema\.|w3\.org|json-schema/.test(entry.value)) continue;
         const list = urls.get(entry.value) ?? [];
@@ -1443,12 +1482,12 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
         urls.set(entry.value, list);
       }
       if (/^[A-Za-z]:\\/.test(entry.value) || /^\/(?:home|Users|var\/www)\//.test(entry.value) || /^\\\\/.test(entry.value)) {
-        paths.push({ file: file.file, line: entry.line, value: entry.value });
+        paths.push({ file: file.file, line: entry.line, value: entry.value, ...(lexical ? { generic: true } : {}) });
       }
     }
-    const numeric = file.js?.numbers ?? file.python?.numbers ?? [];
+    const numeric = file.js?.numbers ?? file.python?.numbers ?? file.generic?.numbers ?? [];
     for (const entry of numeric) {
-      if (!entry.inFunction) continue;
+      if (!lexical && !entry.inFunction) continue;
       if (!Number.isFinite(entry.value) || Math.abs(entry.value) < 100) continue;
       if (HTTP_STATUS.has(entry.value) || TIME_CONSTANTS.has(entry.value)) continue;
       if (!Number.isInteger(entry.value)) continue;
@@ -1463,6 +1502,7 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
   for (const [url, occurrences] of urls) {
     const files = new Set(occurrences.map((entry) => entry.file));
     if (files.size < 2) continue;
+    const lexical = occurrences.some((entry) => genericFiles.has(entry.file));
     push({
       rule: "hardcoded-url",
       category: "maintainability",
@@ -1478,10 +1518,12 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
       line: occurrences[0].line,
       endLine: occurrences[0].line,
       severity: "medium",
-      confidence: "high",
-      confirmation: "confirmed",
+      confidence: lexical ? "medium" : "high",
+      confirmation: lexical ? "potential" : "confirmed",
       impact: "Staging/production changes require edits in several places; one missed copy sends traffic to the wrong host.",
-      why: "The same absolute URL literal occurs in function bodies in multiple files.",
+      why: lexical
+        ? "The same absolute URL literal occurs in executable-looking source text in multiple files; lexical extraction cannot prove function scope."
+        : "The same absolute URL literal occurs in function bodies in multiple files.",
       evidence: occurrences.slice(0, 5).map((entry) => ({ source: "literal", detail: entry.file + ":" + entry.line })),
       suggestion: {
         summary: "Move the base URL into configuration with a documented default.",
@@ -1495,6 +1537,7 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
   }
 
   for (const entry of paths.slice(0, 10)) {
+    const lexical = Boolean(entry.generic);
     push({
       rule: "hardcoded-absolute-path",
       category: "readability",
@@ -1505,10 +1548,12 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
       line: entry.line,
       endLine: entry.line,
       severity: "medium",
-      confidence: "high",
-      confirmation: "confirmed",
+      confidence: lexical ? "medium" : "high",
+      confirmation: lexical ? "potential" : "confirmed",
       impact: "Portability failure and accidental writes outside the workspace.",
-      why: "A string literal starts with a drive letter, home directory, or UNC prefix.",
+      why: lexical
+        ? "A quoted literal starts with a drive letter, home directory, or UNC prefix; lexical extraction cannot prove function scope."
+        : "A string literal starts with a drive letter, home directory, or UNC prefix.",
       evidence: [{ source: "literal", detail: entry.value.slice(0, 120) }],
       suggestion: {
         summary: "Resolve paths from configuration or the module location.",
@@ -1524,6 +1569,7 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
   for (const [value, occurrences] of numbers) {
     const files = new Set(occurrences.map((entry) => entry.file));
     if (occurrences.length < 3 || files.size < 2) continue;
+    const lexical = occurrences.some((entry) => genericFiles.has(entry.file));
     push({
       rule: "magic-number",
       category: "readability",
@@ -1540,10 +1586,12 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
       line: occurrences[0].line,
       endLine: occurrences[0].line,
       severity: "low",
-      confidence: "medium",
+      confidence: lexical ? "low" : "medium",
       confirmation: "potential",
       impact: "Changing a policy value requires finding every copy; unit mistakes are easy.",
-      why: "The same numeric literal occurs repeatedly in function bodies and is not declared as a named constant on its own line.",
+      why: lexical
+        ? "The same numeric literal repeats in generic source text; without a parser this is a lead, not a proven policy value."
+        : "The same numeric literal occurs repeatedly in function bodies and is not declared as a named constant on its own line.",
       evidence: occurrences.slice(0, 5).map((entry) => ({ source: "literal", detail: entry.file + ":" + entry.line + " -> " + value })),
       suggestion: {
         summary: "Name the value once where its unit is clear.",
@@ -1604,6 +1652,7 @@ export function ruleCatalogue(): { rule: string; category: AuditCategory; summar
     { rule: "database-or-network-call-in-loop", category: "performance", summary: "N+1-shaped call inside a loop." },
     { rule: "sync-io-on-request-path", category: "performance", summary: "Blocking I/O reachable from a route." },
     { rule: "repeated-identical-call", category: "performance", summary: "Same call with same arguments repeated." },
+    { rule: "long-line", category: "readability", summary: "Source line over 300 characters." },
     { rule: "hardcoded-url", category: "maintainability", summary: "Environment URL duplicated across files." },
     { rule: "hardcoded-absolute-path", category: "readability", summary: "Machine-specific absolute path." },
     { rule: "magic-number", category: "readability", summary: "Repeated raw numeric literal." },

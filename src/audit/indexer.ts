@@ -2,10 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { languageDisplayName, languageForExtension } from "../languages/adapters.js";
+import { genericLanguageName, isSourcePath } from "../languages/source.js";
 import { isTestFile } from "../architecture/impact.js";
 import { findCycles } from "../analyzers/dependencyGraph.js";
 import { parseJsFile } from "./jsParser.js";
 import { parsePythonFile } from "./pythonIndex.js";
+import { parseGenericFile } from "./genericIndex.js";
 import type {
   AuditSourceFile,
   ExecutionPath,
@@ -25,7 +27,7 @@ import type {
  */
 
 const MAX_FILE_BYTES = 400 * 1024;
-const CACHE_VERSION = "audit-index-v4";
+const CACHE_VERSION = "audit-index-v5";
 
 const IGNORED_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", "coverage", ".next", ".nuxt",
@@ -41,10 +43,18 @@ const JS_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".c
 
 /** The core language id for JavaScript and TypeScript is "js"; the audit
  * distinguishes the two only where it matters, through parser options. */
-function languageForFile(relative: string): import("../languages/types.js").Language {
+interface FileLanguage {
+  language: import("../languages/types.js").Language;
+  hint?: string;
+}
+
+function languageForFile(relative: string): FileLanguage {
   const extension = path.extname(relative).toLowerCase();
-  if (JS_EXTENSIONS.includes(extension)) return "js";
-  return languageForExtension(extension) ?? "unknown";
+  if (JS_EXTENSIONS.includes(extension)) return { language: "js" };
+  const known = languageForExtension(extension);
+  if (known) return { language: known, hint: languageDisplayName(known) };
+  if (isSourcePath(relative)) return { language: "other", hint: genericLanguageName(relative) };
+  return { language: "unknown" };
 }
 
 export interface IndexCache {
@@ -84,7 +94,7 @@ function walkSourceFiles(repo: string, scope: string[], warnings: string[]): str
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      warnings.push("Could not read " + path.relative(repo, dir) + ": " + (error as Error).message);
+      warnings.push("Could not list directory " + path.relative(repo, dir) + ": " + (error as Error).message);
       continue;
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -96,14 +106,14 @@ function walkSourceFiles(repo: string, scope: string[], warnings: string[]): str
         // Tool caches and build outputs are not source. Dot-directories are
         // configuration/state in practice; skipping them prevents self-scans
         // of .tmp-dist, .pitstop and editor state.
-        if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".")) continue;
+        if (IGNORED_DIRS.has(entry.name) || entry.name.startsWith(".") || entry.name.startsWith("pytest-cache-files-")) continue;
         if (scope.length > 0 && !inScope(relative, scope) && !scope.some((s) => s.startsWith(relative + "/"))) continue;
         stack.push(abs);
         continue;
       }
       if (!entry.isFile()) continue;
       if (!inScope(relative, scope)) continue;
-      if (languageForFile(relative) === "unknown") continue;
+      if (languageForFile(relative).language === "unknown") continue;
       files.push(relative);
     }
   }
@@ -181,11 +191,12 @@ export function buildRepoIndex(options: IndexOptions): RepoIndex {
       warnings.push("Skipped binary-looking source file: " + relative);
       continue;
     }
-    const language = languageForFile(relative);
+    const detected = languageForFile(relative);
     const source: AuditSourceFile = {
       file: relative,
       abs,
-      language,
+      language: detected.language,
+      ...(detected.hint ? { languageHint: detected.hint } : {}),
       content,
       lines: content.split(/\r?\n/).length,
     };
@@ -199,6 +210,11 @@ export function buildRepoIndex(options: IndexOptions): RepoIndex {
       if (!source.js.parseOk) {
         warnings.push("Could not parse " + relative + " — file-level rules skipped.");
       }
+    } else if (source.language !== "unknown") {
+      // Every non-JS/Python source language gets lexical coverage. A known
+      // adapter (Go, Java, Rust, ...) keeps its real language label; an
+      // unrecognized extension is grouped as generic with its human label.
+      source.generic = parseGenericFile(relative, content);
     }
     if (source.js || source.python) options.cache?.set(key, source.js ?? (source.python as PythonFileIndex));
     files.push(source);

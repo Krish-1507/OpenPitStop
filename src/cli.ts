@@ -50,6 +50,8 @@ import { map } from "./commands/map.js";
 import { impact } from "./commands/impact.js";
 import { bench } from "./commands/bench.js";
 import { mcp } from "./commands/mcp.js";
+import { update } from "./commands/update.js";
+import { rewriteNaturalLanguageArgs } from "./intent.js";
 
 /**
  * Last line of defense: a crash is a bug report, not a stack dump on someone's
@@ -123,6 +125,7 @@ program.addCommand(mcp);
 
 program.addCommand(install);
 program.addCommand(scan);
+program.addCommand(update);
 program.addCommand(verify);
 program.addCommand(memory);
 program.addCommand(report);
@@ -161,4 +164,9 @@ program.addCommand(architectureCheck);
 program.addCommand(verifyStack);
 program.addCommand(flow);
 
-program.parseAsync(process.argv);
+const knownCommands = new Set(
+  program.commands.flatMap((command) => [command.name(), ...command.aliases()]),
+);
+program.parseAsync(
+  [process.argv[0], process.argv[1], ...rewriteNaturalLanguageArgs(process.argv.slice(2), knownCommands)],
+);

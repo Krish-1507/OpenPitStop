@@ -1,6 +1,6 @@
 {
   "name": "unsupported-language",
-  "description": "A Go file is detected but not semantically analyzed. The audit must disclose the blind spot, not invent findings.",
+  "description": "A Go file is lexically indexed but has no AST or call graph. The audit must disclose the semantic limit, not invent findings.",
   "mode": "deep",
   "positive": [],
   "negative": [
@@ -25,8 +25,8 @@
   "disclose": [
     {
       "language": "Go",
-      "semantic": "none"
+      "semantic": "lexical"
     }
   ],
-  "notes": "Detected-but-unsupported languages must appear in coverage with zero semantic claims."
+  "notes": "Non-JS/Python languages appear in coverage with lexical (not AST/call-graph) semantics and no invented findings."
 }

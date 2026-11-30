@@ -42,8 +42,10 @@ export interface ScoreInput {
   mode: AuditMode;
   categoryNotes?: Partial<Record<AuditCategory, string>>;
   parseFailures?: number;
-  /** Share of indexed files in languages with no semantic or rule coverage. */
+  /** Share of indexed files in languages without a full parser or call graph. */
   unsupportedShare?: number;
+  /** 0..0.35 extra uncertainty from skipped, unreadable or truncated evidence. */
+  incompletePenalty?: number;
 }
 
 export function scoreFindings(input: ScoreInput): EngineeringScore {
@@ -127,13 +129,11 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
       : uncertain.reduce((sum, finding) => sum + finding.deduction, 0) /
         Math.max(1, active.reduce((sum, finding) => sum + finding.deduction, 0));
   const parsePenalty = (input.parseFailures ?? 0) > 0 ? 0.15 : 0;
-  const unsupportedPenalty = Math.min(0.35, Math.max(0, input.unsupportedShare ?? 0) * 0.7);
+  const unsupportedPenalty = Math.min(0.35, Math.max(0, input.unsupportedShare ?? 0) * 0.5);
+  const incompletePenalty = Math.min(0.35, Math.max(0, input.incompletePenalty ?? 0));
+  const uncertainty = uncertainShare + parsePenalty + unsupportedPenalty + incompletePenalty;
   const confidence: FindingConfidence =
-    input.mode === "quick" || uncertainShare + parsePenalty + unsupportedPenalty >= 0.45
-      ? "low"
-      : uncertainShare + parsePenalty + unsupportedPenalty >= 0.2
-        ? "medium"
-        : "high";
+    input.mode === "quick" || uncertainty >= 0.45 ? "low" : uncertainty >= 0.2 ? "medium" : "high";
   const band =
     "±" +
     Math.max(
@@ -143,6 +143,7 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
           uncertainShare * 10 +
           parsePenalty * 20 +
           unsupportedPenalty * 20 +
+          incompletePenalty * 20 +
           (input.mode === "quick" ? 2 : 0),
       ),
     );

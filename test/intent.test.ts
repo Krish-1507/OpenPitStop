@@ -5,11 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { matchIntent } from "../src/intent.js";
+import { matchIntent, rewriteNaturalLanguageArgs } from "../src/intent.js";
 
 test("plain-English requests resolve to specific engineering stages", () => {
   const cases: [string, string[]][] = [
-    ["/pitstop find vulnerabilities in this repo", ["pen", "--static"]],
+    ["/pitstop find vulnerabilities in this repo", ["scan"]],
     ["find and fix vulnerabilities in this repo", ["fix"]],
     ["understand this repo", ["understand"]],
     ["check architecture boundaries", ["architecture-check"]],
@@ -20,9 +20,12 @@ test("plain-English requests resolve to specific engineering stages", () => {
     ["can I ship this", ["gate", "--strict"]],
     ["what should I do next", ["next"]],
     ["show my budget", ["budget"]],
-    ["why is my score low", ["scan", "--reuse"]],
+    ["why is my score low", ["scan"]],
     ["audit this repo", ["audit"]],
     ["find unnecessary operations and hardcoding", ["audit"]],
+    ["scan everything", ["scan"]],
+    ["what is wrong with my repo", ["scan"]],
+    ["audit engineering quality", ["audit"]],
     ["inspect pen-dyn-abc12345", ["inspect", "pen-dyn-abc12345"]],
   ];
   for (const [phrase, args] of cases) assert.deepEqual(matchIntent(phrase)?.args, args, phrase);
@@ -33,6 +36,23 @@ test("active attacks, writes and paid agents require explicit execution", () => 
     assert.equal(matchIntent(phrase)?.requiresExecution, true, phrase);
   assert.equal(matchIntent("check security")?.requiresExecution, false);
   assert.deepEqual(matchIntent("attack my app")?.args, ["pen"], "attack must not silently patch");
+});
+
+test("unknown first positional routes through ask with fixed argv", () => {
+  const known = new Set(["scan", "audit", "fix", "ask"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["find", "vulnerabilities"], known), ["ask", "find vulnerabilities"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["find", "vulnerabilities", "--json"], known), ["ask", "find vulnerabilities", "--json"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "everything"], known), ["scan"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "everything", "--json"], known), ["scan", "--json"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["audit", "engineering", "quality", "--mode", "deep"], known), ["audit", "--mode", "deep"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "for", "vulnerabilities"], known), ["scan"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "this", "code"], known), ["scan"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "security"], known), ["scan"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["audit", "for", "vulnerabilities"], known), ["audit"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "src"], known), ["scan", "src"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "--json"], known), ["scan", "--json"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["scan", "demo-repo"], known), ["scan", "demo-repo"]);
+  assert.deepEqual(rewriteNaturalLanguageArgs(["sing", "a", "song"], known), ["sing", "a", "song"]);
 });
 
 test("unsupported constraints and shell-like requests never execute", () => {

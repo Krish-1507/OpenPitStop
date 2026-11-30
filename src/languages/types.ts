@@ -13,9 +13,11 @@ export type Language =
   | "kotlin"
   | "swift"
   | "dart"
+  | "other"
   | "unknown";
 
-export type KnownLanguage = Exclude<Language, "unknown">;
+/** Languages with a dedicated adapter/parser. "other" is indexed lexically. */
+export type KnownLanguage = Exclude<Language, "unknown" | "other">;
 
 export type LanguageSupportLevel = "detected" | "parsed" | "analyzed" | "verified";
 export type InfrastructureKind = "docker" | "terraform" | "kubernetes" | "helm" | "github-actions" | "sql" | "yaml" | "json";

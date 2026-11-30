@@ -19,7 +19,7 @@ list and click or select an option.
 ## OpenPitStop actions
 1. Check — `pitstop check quick` — Guided quick/deep/ship check with findings and next steps.
 2. Audit — `pitstop audit` — Whole-repository engineering review: quality, architecture, performance, types, risk and a traceable score.
-3. Scan — `pitstop scan` — One honest score for the whole repo: secrets, deps, tests, a11y.
+3. Scan — `pitstop scan` — Complete whole-repo sweep: all analyzers, typecheck, lint and the deep audit, with a pass/fail matrix and score.
 4. Languages — `pitstop languages` — Parser, analyzer and verification support per language.
 5. Map — `pitstop map` — Candidate routes, entry points, auth/data evidence and infrastructure.
 6. Impact — `pitstop impact` — Reverse import graph for the current diff: dependents, routes, tests.

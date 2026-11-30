@@ -44,9 +44,11 @@ The index is deliberately explicit about its reach:
 - Python is scanned with an indentation-aware lexical index. It records functions, broad
   `except` handlers, imports, loop bodies and database-shaped calls. It is not a Python AST
   and it does not build a Python call graph.
-- Every other supported language is detected by extension, counted in coverage and marked
-  `semantic: none`. Its files are never presented as clean; they are disclosed as not
-  semantically audited.
+- Every other recognized source language is detected by extension or named file and indexed
+  lexically: comment stripping, string/number literals, hardcoded URLs and paths, repeated
+  magic numbers and long lines. It is marked `semantic: lexical`, not `none`, and is never
+  presented as semantically audited. It has **no AST, call graph, route graph or
+  language-specific semantics**; findings are potential leads, never confirmed defects.
 - `node_modules`, `.git`, build outputs, virtual environments, package caches,
   dot-directories, and the benchmark/template/demo fixture directories that `pitstop scan`
   also treats as out of scope (for example `bench/` and `templates/`) are excluded. The
@@ -226,7 +228,7 @@ Up to eight risks are emitted for the categories this run measured, covering:
 - import cycles in actively changing modules;
 - a missing test inventory or a thin structural test count;
 - no detectable test/typecheck/lint/build command;
-- unsupported languages counted but not semantically audited;
+- non-JS/Python languages counted with lexical coverage but not semantically audited;
 - widespread explicit `any` usage;
 - a failing existing test suite in full mode.
 
@@ -308,7 +310,7 @@ includes negative controls:
 | `regex-safety` | backtracking and dynamic regexp shapes | a safe literal regexp must not fire |
 | `floating-promise` | unawaited async call | an awaited call must not fire |
 | `python-quality` | broad except, N+1 shape | a handled exception must not fire |
-| `unsupported-language` | Go/Rust files | detected with `semantic: none`; no invented findings |
+| `unsupported-language` | a Go file beside a clean TypeScript control | detected with `semantic: lexical`; no invented findings |
 | `architecture-boundary` | forbidden import | a permitted import must not fire |
 
 Each scenario runs twice to check determinism, then verifies: positive recall, negative
@@ -343,7 +345,7 @@ artifacts and adapters rather than copying them.
 
 | Existing capability | Scope | Audit adds |
 |---|---|---|
-| `scan` | One quick whole-repo score with existing detectors | A repository index, eight weighted areas, traceable score, risks and a fifteen-section review |
+| `scan` | One complete whole-repo pass: existing detectors plus typecheck/lint and this audit, with a check matrix and Markdown report | The audit supplies the repository index, eight weighted areas, traceable score, risks and a fifteen-section review; the scan records skipped tools instead of counting them as passes |
 | `check quick/deep/ship` | Guided check stack over a change or repository | A read-only engineering review that does not require a git diff; reuses check analyzers in `full` mode |
 | `understand` / `map` | Architecture, routes and entry points | Consumes them, then reasons about boundaries, cycles, large functions and risks |
 | `verify` / `gate` / `integrity` | Evidence and release decisions | Produces its own sealed report and baseline; no gate verdict is reused or weakened |
@@ -382,7 +384,9 @@ artifacts and adapters rather than copying them.
 
 - Rules are pattern- and structure-based. A confirmed finding proves the code shape, not a
   user-visible bug. Potential findings require runtime context.
-- Python has lexical coverage, not an AST or call graph. Other languages are detected only.
+- Python has an indentation-aware lexical index, not an AST or call graph. Every other
+  recognized source language has lexical coverage only: literals, hardcoded URLs/paths,
+  repeated magic numbers and long lines. No other language is parsed semantically.
 - Security is static and shallow. It is not taint analysis, a penetration test or a
   dependency audit.
 - Severity is an impact estimate for the pattern, not a CVSS score and not a probability.
@@ -399,9 +403,12 @@ artifacts and adapters rather than copying them.
 ## Tests
 
 `test/audit.test.ts` covers parser exports and signature `any` counting, the Python lexical
-index, seeded defects and clean controls, unsupported-language disclosure, scope and budget
+index, generic lexical coverage for Zig/Shell/Lua and all other recognized source files,
+seeded defects and clean controls, unsupported-language disclosure, scope and budget
 honesty, suppression and baseline lifecycle, sealed fix-plan validation and tamper rejection,
-and score caps/traceability. `test/auditEval.test.ts` runs the bundled evaluation suite and
+and score caps/traceability. `test/scanComplete.test.ts` covers the consolidated scan,
+check matrix and Markdown report; `test/update.test.ts` covers version comparison and the
+exact up-to-date message. `test/auditEval.test.ts` runs the bundled evaluation suite and
 asserts its report-integrity checks. Run them with `npm test`; typecheck with
 `npm run typecheck`.
 

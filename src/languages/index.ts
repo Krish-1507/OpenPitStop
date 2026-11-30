@@ -119,20 +119,25 @@ function supportFor(
             ? `${failed.length} file(s) could not be parsed: ${failed[0].note ?? "unknown error"}`
             : "no source file selected",
       }
-    : { status: "unavailable" as const, note: "no structural parser for this language" };
+    : { status: "unavailable" as const, note: language === "other"
+      ? "generic lexical audit only; no AST, call graph or structural parser"
+      : "no structural parser for this language" };
 
-  const analysisStatus = parsed.length > 0 && adapter?.analysis.staticSecurity ? "available" as const
-    : heuristics.length > 0 ? "partial" as const
-      : "unavailable" as const;
+  const analysisStatus = language === "other" ? "partial" as const
+    : parsed.length > 0 && adapter?.analysis.staticSecurity ? "available" as const
+      : heuristics.length > 0 ? "partial" as const
+        : "unavailable" as const;
   const level = analysisStatus === "available"
     ? "analyzed" as const
     : parsed.length > 0 ? "parsed" as const : "detected" as const;
   const treeSitter = tools.find((tool) => tool.tool === "tree-sitter");
-  const analysisNote = analysisStatus === "available"
-    ? "offline static security is available; dependency audit depends on manifests and installed tools"
-    : analysisStatus === "partial"
-      ? `parser unavailable; ${heuristics.length} file(s) are heuristic leads only`
-      : "no source analysis was possible";
+  const analysisNote = language === "other"
+    ? "pitstop audit indexes these files with generic lexical rules; no AST or call graph is claimed"
+    : analysisStatus === "available"
+      ? "offline static security is available; dependency audit depends on manifests and installed tools"
+      : analysisStatus === "partial"
+        ? `parser unavailable; ${heuristics.length} file(s) are heuristic leads only`
+        : "no source analysis was possible";
 
   return {
     id: language,

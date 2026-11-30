@@ -133,7 +133,9 @@ export function adapterFor(language: Language): LanguageAdapter | null {
 }
 
 export function languageDisplayName(language: Language): string {
-  return language === "unknown" ? "Unknown" : adapterFor(language)?.displayName ?? "Unknown";
+  if (language === "unknown") return "Unknown";
+  if (language === "other") return "Other source languages";
+  return adapterFor(language)?.displayName ?? "Unknown";
 }
 
 export function extensionsFor(language: Language): string[] {

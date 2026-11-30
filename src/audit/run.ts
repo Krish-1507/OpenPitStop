@@ -112,11 +112,15 @@ export async function runAudit(repoInput: string, options: AuditOptions): Promis
   const unreadableCount = index.warnings.filter((warning) =>
     /^(Could not read|Skipped large file|Skipped binary-looking)/.test(warning),
   ).length;
+  const unreadableDirectoryCount = index.warnings.filter((warning) =>
+    warning.startsWith("Could not list directory "),
+  ).length;
   const duplicationTruncated = warnings.some((warning) => warning.startsWith("Duplication scan compared the first"));
   const completeView =
     scope.length === 0 &&
     index.skipped === 0 &&
     unreadableCount === 0 &&
+    unreadableDirectoryCount === 0 &&
     parseFailureCount === 0 &&
     (mode !== "full" || full !== undefined) &&
     understanding !== undefined &&
@@ -146,6 +150,12 @@ export async function runAudit(repoInput: string, options: AuditOptions): Promis
       ? 0
       : index.files.filter((file) => file.language !== "js" && file.language !== "python").length /
         index.files.length;
+  const incompletePenalty =
+    (unreadableCount > 0 ? 0.15 : 0) +
+    (unreadableDirectoryCount > 0 ? 0.1 : 0) +
+    (index.skipped > 0 ? 0.15 : 0) +
+    (securityResult.fallback ? 0.15 : 0) +
+    (duplicationTruncated ? 0.1 : 0);
   const score = scoreFindings({
     findings: cappedFindings,
     measured: selected,
@@ -153,6 +163,7 @@ export async function runAudit(repoInput: string, options: AuditOptions): Promis
     categoryNotes: categoryNotes(mode, full),
     parseFailures: parseFailureCount,
     unsupportedShare,
+    incompletePenalty,
   });
   const coverage = buildCoverage(index, selected, mode, full, understanding, churn.churn !== null, warnings, scope, maxFiles);
   const risks = predictRisks({
@@ -399,22 +410,26 @@ function buildCoverage(
   budget: number,
 ): CoverageReport {
   const all = Object.keys(CATEGORY_WEIGHTS) as AuditCategory[];
-  const groups = new Map<string, { language: string; files: number; indexed: number; js: boolean; python: boolean }>();
+  const groups = new Map<string, { language: string; displayName: string; files: number; indexed: number; js: boolean; python: boolean; generic: boolean }>();
   for (const file of index.files) {
-    const key = file.language;
+    // Generic files are grouped by their real language label so a polyglot
+    // repository sees Go, Zig and Shell separately instead of one opaque bin.
+    const key = file.language === "other" ? "other:" + (file.languageHint ?? "Other source") : file.language;
     const group = groups.get(key) ?? {
-      language: key,
+      language: file.language,
+      displayName: file.language === "other" ? file.languageHint ?? "Other source" : displayLanguage(file.language),
       files: 0,
       indexed: 0,
-      js: key === "js",
-      python: key === "python",
+      js: file.language === "js",
+      python: file.language === "python",
+      generic: file.language !== "js" && file.language !== "python",
     };
     group.indexed += 1;
     group.files += 1;
     groups.set(key, group);
   }
   if (groups.size === 0) {
-    groups.set("unknown", { language: "unknown", files: 0, indexed: 0, js: false, python: false });
+    groups.set("unknown", { language: "unknown", displayName: "Unknown", files: 0, indexed: 0, js: false, python: false, generic: false });
   }
   const languages: LanguageCoverage[] = [...groups.values()].map((group) => {
     const semantic: LanguageCoverage["semantic"] = group.js
@@ -423,10 +438,12 @@ function buildCoverage(
         : "structural"
       : group.python
         ? "lexical"
-        : "none";
+        : group.generic
+          ? "lexical"
+          : "none";
     return {
       language: group.language,
-      displayName: displayLanguage(group.language),
+      displayName: group.displayName,
       files: group.files,
       indexed: group.indexed,
       semantic,
@@ -435,22 +452,25 @@ function buildCoverage(
           ? "Babel AST: functions, calls, routes and tests are indexed."
           : semantic === "structural"
             ? "Files were parsed but no call graph could be resolved."
-            : semantic === "lexical"
+            : group.python
               ? "Indentation-aware scan; not a Python AST or call graph."
-              : "Detected by extension only; no language-specific rules were applied.",
+              : group.generic
+                ? "Lexical extraction of quoted/numeric literals and long lines; no AST, call graph or language-specific semantics."
+                : "Detected by extension only; no language-specific rules were applied.",
     };
   }).sort((a, b) => b.files - a.files);
 
   const tools = [
     { name: "Babel parser (JS/TS)", available: true, used: index.files.some((file) => file.js), note: "Bundled; offline." },
     { name: "Python scanner", available: true, used: index.files.some((file) => file.python), note: "Lexical/indentation scan, not an AST." },
+    { name: "generic source indexer", available: true, used: index.files.some((file) => file.generic), note: "Lexical literals and long lines for every recognized source language; no AST or call graph." },
     { name: "git history", available: churnUsed, used: churnUsed, note: "Local history only; skipped in quick mode or when git is unavailable." },
     { name: "static security rules", available: true, used: selected.includes("security"), note: "Pattern rules; no taint/dataflow." },
     { name: "existing analyzers (full mode)", available: true, used: full !== undefined, note: full?.tests.note ?? "Dependency, security, duplication, tests, perf and reliability analyzers." },
   ];
   const limitations = [
     "Static analysis reads source, not runtime behaviour; a clean result is not proof of correctness.",
-    "Only JavaScript/TypeScript receive a full parser and call graph. Python is scanned lexically; other languages are counted but not semantically audited.",
+    "Only JavaScript/TypeScript receive a full parser and call graph. Python is scanned lexically. Every other recognized source language receives generic lexical rules (hardcoded URLs/paths, repeated magic numbers and long lines) but no AST, call graph or language-specific semantic analysis.",
     "Calls through method receivers, aliases and dynamic imports stay unresolved, so N+1 and execution-path findings can be undercounted.",
     "Security results are pattern leads, not exploitability proofs. No taint or dataflow analysis runs.",
     "The Engineering Quality Score measures the rules and categories that were actually evaluated. It is not an industry benchmark.",
@@ -486,12 +506,19 @@ function buildCoverage(
   if (unreadable > 0) {
     limitations.push(unreadable + " discovered file(s) could not be read, were too large, or looked binary; they are counted but not indexed.");
   }
+  const unreadableDirs = index.warnings.filter((warning) =>
+    warning.startsWith("Could not list directory "),
+  ).length;
+  if (unreadableDirs > 0) {
+    limitations.push(unreadableDirs + " director(ies) could not be listed; source under them was not enumerated.");
+  }
   const incompleteReasons: string[] = [];
   if (mode === "full" && full === undefined) incompleteReasons.push("full-mode analyzers unavailable");
   if (understanding === undefined) incompleteReasons.push("repository understanding unavailable");
   if (scope.length > 0) incompleteReasons.push("scoped run");
   if (index.skipped > 0) incompleteReasons.push(index.skipped + " file(s) skipped by budget");
   if (unreadable > 0) incompleteReasons.push(unreadable + " file(s) unreadable, too large or binary");
+  if (unreadableDirs > 0) incompleteReasons.push(unreadableDirs + " director(ies) unreadable");
   if (parseFailures(index) > 0) incompleteReasons.push(parseFailures(index) + " supported file(s) failed to parse");
   if (warnings.some((warning) => warning.startsWith("Duplication scan compared the first"))) {
     incompleteReasons.push("duplication scan truncated");
@@ -707,7 +734,7 @@ function buildLimits(index: RepoIndex, mode: AuditMode, warnings: string[], full
       : "This audit is static and local-first: no repository code is executed, no telemetry is sent, and no model is required.",
     "Severity is an impact estimate for the pattern, not a CVSS score. Confirmation says whether the pattern is certain, not whether it matters to users.",
     "Score points are relative to this tool's weights and always map to a finding id; the number is not comparable across tools.",
-    "Unsupported languages and unresolved calls are disclosed in coverage; they are not counted as defects.",
+    "Generic-language coverage is lexical only, and unresolved calls are disclosed in coverage; neither is counted as a defect.",
   ];
   if (mode === "quick") {
     limits.push("Quick mode uses the 500-file default budget unless --max-files overrides it, and skips security, git churn and full-mode analyzers.");
