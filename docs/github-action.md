@@ -68,6 +68,20 @@ The action keeps the legacy gate for compatibility, so an `UNPROVEN` result can 
 `0` in older repositories. For a release that must prove itself, run
 `npx openpitstop check ship` (strict gate) in your workflow as a separate step.
 
+### Manual scan gate (no Action required)
+
+If you want the complete repository scan in an existing workflow, run the CLI directly:
+
+```yaml
+- name: OpenPitStop complete scan
+  run: npx openpitstop scan . --fail-on high --min-score 70
+```
+
+This exits `1` on an active finding at or above `high`, a score below `70`, or any
+failed/errored check. It exits `2` only for a ledger integrity abort. The diagnostic
+Markdown and sealed JSON are written under `.pitstop/`; upload them as an artifact if you
+need the evidence after the job.
+
 ## Options
 
 | Input | Default | Purpose |

@@ -40,7 +40,8 @@
     "docs/architecture.md",
     "docs/audit.md",
     "docs/benchmark.md",
-    "docs/mcp.md"
+    "docs/mcp.md",
+    "docs/real-world-readiness.md"
   ],
   "engines": {
     "node": ">=22"

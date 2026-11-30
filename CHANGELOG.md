@@ -12,10 +12,19 @@ All notable changes to this project are documented here.
   writes sealed JSON plus a readable `.pitstop/scan-latest.md`; `--report`, `--json` and
   `--reuse` are available. Analyzer or audit failures become visible checks, never a silent
   pass or a crashed scan.
-- Universal source-language audit coverage. Beyond JavaScript/TypeScript (Babel) and Python
-  (lexical), every recognized source language is now indexed lexically for comment/string/
+- `pitstop scan --fail-on <severity>` and `--min-score <0-100>` turn the complete scan into
+  an opt-in CI gate. It exits `1` on an active finding at or above the threshold, a score
+  below the minimum, or any failed/errored check, and fails closed when no source can be
+  audited. The gate is stored in sealed JSON and shown in `.pitstop/scan-latest.md`.
+- Monorepo and custom-build awareness. Declared npm, pnpm, Yarn (Classic and Berry) and Bun
+  workspaces are discovered, and workspace test scripts run through one recursive command.
+  Root Make, CMake, Bazel, Maven, Gradle, Cargo, Go, SwiftPM, Flutter, Meson, Just, Task,
+  Mix, Nix, Composer, Bundler and .NET markers are reported; only conservative defaults run.
+- Universal source-language audit coverage. JavaScript/TypeScript uses Babel, and Python
+  uses the standard-library AST when a Python interpreter is available (lexical fallback
+  otherwise). Every other recognized source language is indexed lexically for comment/string/
   number shapes, hardcoded URLs and paths, repeated magic numbers and long lines. Coverage
-  labels these `semantic: "lexical"` and explicitly states that no AST, call graph, route
+  labels those `semantic: "lexical"` and explicitly states that no AST, call graph, route
   graph or language-specific semantics exist. Known adapters keep their real language label.
 - Natural language at the top level: `pitstop find vulnerabilities`, `pitstop scan everything`
   and `pitstop audit engineering quality` route through a fixed local argv builder. Unknown
@@ -56,6 +65,9 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Removed every GIF asset and README GIF embed. The README now links a compressed
+  90-second `Launch Video.mp4` before the quickstart and adds a blunt maturity and
+  limits section instead of implying field validation.
 - The audit index ignores dot-directories, preventing self-scans of `.tmp-dist`, `.pitstop`
   and editor state, and aligns its benchmark/template/demo fixture exclusions with the
   existing scan walker.
@@ -96,8 +108,9 @@ All notable changes to this project are documented here.
 
 - Static analysis, not runtime proof. Confirmed means the pattern is present, not that users
   are affected; potential and unproven findings are labelled separately.
-- Python is lexical, not an AST or call graph; other languages are detected and disclosed
-  as `semantic: none`, never counted as clean.
+- Python uses the standard-library AST only when a working interpreter is present; without
+  one it falls back to lexical analysis. Other languages are detected and disclosed as
+  `semantic: lexical`, never counted as semantically understood or clean.
 - Security is pattern-based; there is no taint analysis, penetration test or dependency
   audit in this command.
 - The score is sensitive to repository size, scope and the file budget. The report always
@@ -872,14 +885,9 @@ Guardian CLI — and the entire first-run experience is now zero-friction.
 
 ### Added
 
-- **README demo GIF + video.** `docs/media/pitstop-demo.gif` (780px, ~34 s)
-  and `docs/media/pitstop-demo.mp4` (1080p, ~34 s) — the cheat-catch demo
-  captured from the tool's real output (npm-install dead time trimmed), now
-  embedded in the README's "See it in 90 seconds" section.
-- **README feature tour.** Eleven per-feature GIFs
-  (`docs/media/pitstop-{scan,verify,trends,inspect,repro,pen,report,share,honesty,try,watch}.gif`)
-  captured from real command output, each embedded in its own "Feature tour"
-  section with a one-line caption.
+- **README demo media (historical).** Early 0.9 demo videos and per-feature
+  recordings were captured from real command output. Those GIF assets were
+  removed in 1.12 and replaced by the current launch video.
 - **Cross-stack support (Go, Rust, Dart, .NET, Java).** `detectLanguage` now recognizes
   go.mod / Cargo.toml / pubspec.yaml / .csproj / pom.xml / build.gradle repos, and every
   analyzer that was Node/Python-only now has a real path for the new stacks:
