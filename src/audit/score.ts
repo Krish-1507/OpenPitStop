@@ -133,9 +133,20 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
       : round(
           measuredScores.reduce((sum, category) => sum + (category.score ?? 0) * category.weight, 0) / weightTotal,
         );
-  const cap = CAPS.find((entry) =>
+  const severityCap = CAPS.find((entry) =>
     active.some((finding) => finding.confirmation === "confirmed" && finding.severity === entry.severity),
   );
+  // A missing test suite is not a nine-point style deduction. It means the
+  // repository's main regression signal is absent, so category averages cannot
+  // support a high overall grade no matter how tidy the source looks.
+  const noTests = active.some((finding) => finding.rule === "no-tests" && finding.confirmation === "confirmed");
+  const cap = noTests
+    ? {
+        value: Math.min(50, severityCap?.value ?? 100),
+        reason:
+          "A confirmed no-tests finding caps the overall score at 50: structural quality without a test suite is unverified.",
+      }
+    : severityCap;
   const overall = cap ? Math.min(weighted, cap.value) : weighted;
   const confirmed = active.filter((finding) => finding.confirmation === "confirmed");
   const uncertain = active.filter((finding) => finding.confirmation !== "confirmed");
@@ -183,7 +194,7 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
       " measured categories (" +
       Math.round(weightTotal) +
       "/100 weight)" +
-      (cap ? " (severity cap applied)" : "") +
+      (cap ? " (score cap applied)" : "") +
       " and " +
       active.length +
       " active findings; " +

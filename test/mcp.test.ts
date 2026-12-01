@@ -263,18 +263,19 @@ test("mcp — pitstop_release_gate fails honestly without a baseline, then reads
     assert.match(value.note, /not over the calling agent's claim/);
     assert.match(value.note, /`pass` is true only for VERIFIED/);
 
-    // Sealing a scan gives the gate real evidence. The integrity layer now
-    // verifies that baseline, but no deep layer has run, so the honest answer is
-    // UNPROVEN — and `pass` must stay false rather than becoming approval.
+    // Sealing a scan gives the gate real evidence. This fixture has no tests,
+    // so the composite score is capped and the sealed gate fails on evidence
+    // before it can even be called UNPROVEN. `pass` must stay false either way.
     const scan = await rpc(handle, { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "pitstop_scan", arguments: {} } });
     assert.ok(JSON.parse(scan.result.content[0].text).findings.length >= 1, "the fixture must produce a finding");
     const sealed = JSON.parse(
       (await rpc(handle, { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "pitstop_release_gate", arguments: {} } }))
         .result.content[0].text,
     );
-    assert.equal(sealed.verdict, "UNPROVEN");
+    assert.equal(sealed.verdict, "FAILED");
     assert.equal(sealed.pass, false);
     assert.equal(sealed.exitCode, 1);
+    assert.match(sealed.reasons.join(" "), /below|threshold|score/i);
     assert.equal(
       sealed.layers.find((layer: { id: string }) => layer.id === "integrity").status,
       "PASS",
@@ -290,8 +291,8 @@ test("mcp — pitstop_release_gate fails honestly without a baseline, then reads
         params: { name: "pitstop_release_gate", arguments: { strict: false } },
       })).result.content[0].text,
     );
-    assert.equal(parity.verdict, "UNPROVEN");
-    assert.equal(parity.exitCode, 0);
+    assert.equal(parity.verdict, "FAILED");
+    assert.equal(parity.exitCode, 1);
     assert.equal(parity.pass, false);
 
     const badArgs = await rpc(handle, {

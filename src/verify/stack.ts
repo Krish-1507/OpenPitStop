@@ -77,7 +77,11 @@ export function diagnoseFailure(kind: StackLayerKind, output: string, timedOut: 
   if (timedOut) return { category: "timeout", summary: "the layer exceeded its time budget — possibly a hang or an interactive prompt", locations: [] };
   const text = `${output}`;
   const locations: string[] = [];
-  const locRe = /((?:[A-Za-z]:)?[A-Za-z0-9_./\\-]+\.(?:tsx|ts|jsx|js|mjs|cjs))(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))?/g;
+  // Windows drive paths may contain spaces (for example
+  // "D:\\KrishJ Web Portfolio\\project\\src\\App.tsx"). The relative-path
+  // branch stays character-bounded so prose is not mistaken for a file.
+  const locRe =
+    /((?:[A-Za-z]:[^:*?"<>|\r\n]+?|[A-Za-z0-9_./\\-]+)\.(?:tsx|ts|jsx|js|mjs|cjs))(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))?/g;
   let m: RegExpExecArray | null;
   while ((m = locRe.exec(text)) && locations.length < 10) {
     const line = m[2] ?? m[4];

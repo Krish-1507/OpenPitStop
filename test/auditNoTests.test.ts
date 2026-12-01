@@ -24,6 +24,9 @@ test("audit: a repository with no tests gets a confirmed finding, not 100", asyn
     const testing = audit.report.score.categories.find((category) => category.category === "testing");
     assert.ok(testing);
     assert.ok((testing.score ?? 100) < 100, "zero tests must not be a perfect testing score");
+    assert.equal(audit.report.score.cap?.value, 50);
+    assert.match(audit.report.score.cap?.reason ?? "", /no-tests finding caps/);
+    assert.ok((audit.report.score.overall ?? 100) <= 50, "a zero-test repository cannot receive a high overall grade");
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

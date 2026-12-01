@@ -349,17 +349,18 @@ export function parseNpmAudit(stdout: string): ScanIssue[] {
   }
   const vuls = json?.vulnerabilities ?? {};
   for (const [name, v] of Object.entries<any>(vuls)) {
-    let desc = name;
-    const via = v?.via;
-    if (Array.isArray(via)) {
-      const firstObj = via.find((x: any) => typeof x === "object" && x.title);
-      if (firstObj?.title) {
-        const title = String(firstObj.title).trim();
-        desc = title.startsWith(`${name}:`) ? title : `${name}: ${title}`;
-      } else if (typeof via[0] === "string") {
-        desc = `${name} (via ${via[0]})`;
-      }
-    }
+    const via = Array.isArray(v?.via) ? v.via : [];
+    // npm reports one vulnerabilities entry per package, but that package can
+    // be affected by several advisories. Keeping only the first title silently
+    // hid the rest. Emit one finding per advisory, and fall back to the
+    // package/chain entry only when npm itself did not supply a title.
+    const advisories = via.filter((entry: any) => typeof entry === "object" && entry?.title);
+    const descriptions: string[] = advisories.length > 0
+      ? advisories.map((entry: any) => {
+          const title = String(entry.title).trim();
+          return title.startsWith(`${name}:`) ? title : `${name}: ${title}`;
+        })
+      : [typeof via[0] === "string" ? `${name} (via ${via[0]})` : name];
     const range = typeof v?.range === "string" && v.range.length > 0 ? ` [${v.range}]` : "";
     const fix =
       v?.fixAvailable === true
@@ -367,13 +368,15 @@ export function parseNpmAudit(stdout: string): ScanIssue[] {
         : v?.fixAvailable && typeof v.fixAvailable === "object"
           ? ` — fix available in ${v.fixAvailable.name ?? "a dependency"}`
           : "";
-    issues.push({
-      type: "dependency",
-      severity: v?.severity ?? "unknown",
-      description: `${desc}${range}${fix}`,
-      sourceTool: "npm-audit",
-      confidence: "indicated",
-    });
+    for (const desc of descriptions) {
+      issues.push({
+        type: "dependency",
+        severity: v?.severity ?? "unknown",
+        description: `${desc}${range}${fix}`,
+        sourceTool: "npm-audit",
+        confidence: "indicated",
+      });
+    }
   }
   return issues;
 }

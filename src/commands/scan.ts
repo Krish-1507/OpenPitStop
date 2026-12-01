@@ -79,8 +79,11 @@ export function renderBox(r: ScanResult): string {
 
   const sc = computeScore(r);
   const paint = scorePaint(sc);
-  const skippedHint =
-    sc.analyzed < sc.total ? chalk.dim(` · ${sc.total - sc.analyzed} skipped · measured categories only`) : "";
+  const skippedHint = sc.cap
+    ? chalk.yellow(` · capped at ${sc.cap.value}: ${sc.cap.reasons.join(", ")}`)
+    : sc.analyzed < sc.total
+      ? chalk.dim(` · ${sc.total - sc.analyzed} skipped · measured categories only`)
+      : "";
   const failedVerification =
     r.verification?.layers.filter(
       (layer) =>
@@ -314,11 +317,12 @@ export function renderBox(r: ScanResult): string {
     const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
     lines.push("");
     if (!audit.score.scored || audit.score.overall === null) {
-      lines.push(`${label("Engineering Quality")}: ${chalk.dim("not scored — no auditable source files")}`);
+      lines.push(`${label("Structural audit")}: ${chalk.dim("not scored — no auditable source files")}`);
     } else {
       const paint = audit.score.overall >= 80 ? chalk.green : audit.score.overall >= 70 ? chalk.yellow : chalk.red;
+      const cap = audit.score.cap ? chalk.yellow(` · capped at ${audit.score.cap.value}: ${audit.score.cap.reason}`) : "";
       lines.push(
-        `${label("Engineering Quality")}: ${paint.bold(`${audit.score.overall}/100 (${auditGrade(audit.score.overall)})`)} · confidence ${audit.score.confidence} ${audit.score.band} · ${active.length} active finding(s)`,
+        `${label("Structural audit")}: ${paint.bold(`${audit.score.overall}/100 (${auditGrade(audit.score.overall)})`)} · confidence ${audit.score.confidence} ${audit.score.band} · ${active.length} active finding(s)${cap}`,
       );
     }
     lines.push(
@@ -505,7 +509,7 @@ function auditCheck(audit: AuditReport): ScanCheck {
   if (audit.coverage.sourceFiles === 0 || !audit.score.scored || audit.score.overall === null) {
     return {
       id: "audit",
-      label: "Engineering quality audit",
+      label: "Structural audit",
       status: "skipped",
       summary: "not scored — no auditable source files",
       detail: "The repository has no source file the audit can index; a clean score would be invented.",
@@ -628,7 +632,7 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
     ) {
       reasons.push(`--min-score ${options.minScore}: no auditable source files, so the score cannot be enforced`);
     } else if (overall < options.minScore) {
-      reasons.push(`--min-score ${options.minScore}: Engineering Quality Score is ${overall}`);
+      reasons.push(`--min-score ${options.minScore}: structural audit score is ${overall}`);
     }
   }
 
@@ -797,7 +801,7 @@ export function buildScanChecks(
   });
   if (result.audit) checks.push(auditCheck(result.audit));
   else if (errors.audit) {
-    checks.push({ id: "audit", label: "Engineering quality audit", status: "error", summary: "audit failed", detail: errors.audit });
+    checks.push({ id: "audit", label: "Structural audit", status: "error", summary: "audit failed", detail: errors.audit });
   }
   checks.push(...verificationChecks(result.verification, errors.verification));
   if (result.ledger) {
@@ -863,12 +867,16 @@ export function renderScanMarkdown(result: ScanResult): string {
         .map((layer) => layer.kind) ?? [];
     const verificationNote =
       failedVerification.length > 0 ? "; verification failed: " + failedVerification.join(", ") : "";
+    const capNote = legacy.cap
+      ? "; capped at " + legacy.cap.value + ": " + legacy.cap.reasons.join(", ")
+      : "";
     lines.push(
-      "- Scan result: **" +
+      "- OpenPitStop Score: **" +
         legacy.score +
         "/100 (" +
         legacy.grade +
-        ")** — measured categories only" +
+        ")**" +
+        capNote +
         verificationNote +
         checkContext,
     );
@@ -876,10 +884,10 @@ export function renderScanMarkdown(result: ScanResult): string {
   if (result.audit) {
     const audit = result.audit;
     if (noSource || !audit.score.scored || audit.score.overall === null) {
-      lines.push("- Engineering Quality Score: **not scored** — no auditable source files");
+      lines.push("- Structural audit score: **not scored** — no auditable source files");
     } else {
       lines.push(
-        "- Engineering Quality Score: **" +
+        "- Structural audit score: **" +
           audit.score.overall +
           "/100** (" +
           auditGrade(audit.score.overall) +
@@ -920,7 +928,7 @@ export function renderScanMarkdown(result: ScanResult): string {
   if (result.gate) {
     lines.push("", "## CI gate", "", result.gate.passed ? "**PASSED**" : "**FAILED**");
     if (result.gate.failOn) lines.push("- Fail on: " + result.gate.failOn + (result.gate.failOn === "new" ? " findings only" : " or above"));
-    if (result.gate.minScore !== undefined) lines.push("- Minimum Engineering Quality Score: " + result.gate.minScore);
+    if (result.gate.minScore !== undefined) lines.push("- Minimum structural audit score: " + result.gate.minScore);
     if (result.gate.reasons.length === 0) lines.push("- No gate violations.");
     for (const reason of result.gate.reasons) lines.push("- " + mdCell(reason));
   }
@@ -1044,7 +1052,7 @@ export const scan = new Command("scan")
   )
   .option(
     "--min-score <n>",
-    "exit 1 when the Engineering Quality Score is below n (0-100); fails closed when there is no auditable source",
+    "exit 1 when the structural audit score is below n (0-100); fails closed when there is no auditable source",
   )
   .option(
     "--reuse",

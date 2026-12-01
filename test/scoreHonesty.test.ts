@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { computeScore } from "../src/report/score.js";
+import { computeNext } from "../src/commands/next.js";
+import { renderScanMarkdown } from "../src/commands/scan.js";
+import type { ScanResult } from "../src/analyzers/types.js";
+
+function scanFixture(overrides: Partial<ScanResult> = {}): ScanResult {
+  return {
+    timestamp: "2026-01-01T00:00:00.000Z",
+    repo: "/tmp/repo",
+    language: "js",
+    dependencyGraph: { status: "ok", files: 1, circular: [], mostDependedOn: [], orphans: [] },
+    security: { status: "ok", issues: [], summary: "" },
+    duplication: { status: "ok", cloneCount: 0, clones: [], summary: "" },
+    tests: { status: "ok", total: 10, passed: 10, failed: 0, durationMs: 1, summary: "" },
+    perf: { status: "ok", buildTimeMs: 1000, bundleSizeBytes: 1000 },
+    accessibility: { status: "ok", issues: [] },
+    reliability: { status: "skipped", runs: 0, durationMs: 0, flakyTests: [], raceSmells: [] },
+    devex: { status: "ok", unusedExports: [], duplicateFunctions: [] },
+    clusters: [],
+    ...overrides,
+  } as unknown as ScanResult;
+}
+
+function tempRepo(scan: ScanResult): string {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-score-honesty-"));
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+  fs.writeFileSync(path.join(repo, "src", "app.js"), "export const ok = true;\n");
+  fs.mkdirSync(path.join(repo, ".pitstop"), { recursive: true });
+  fs.writeFileSync(path.join(repo, ".pitstop", "scan-latest.json"), JSON.stringify({ ...scan, repo }));
+  return repo;
+}
+
+test("score honesty: a clean-looking repo with no tests and no security audit is capped", () => {
+  const scan = scanFixture({
+    tests: { status: "skipped", total: 0, passed: 0, failed: 0, durationMs: 0, note: "no test framework detected" },
+    security: { status: "skipped", issues: [], note: "no lockfile" },
+    accessibility: { status: "skipped", issues: [], note: "no HTML or JSX found in repo" },
+  });
+  const score = computeScore(scan);
+  assert.equal(score.score, 49);
+  assert.match(score.cap?.reasons.join(" ") ?? "", /tests not measured: no test framework detected/);
+  assert.match(score.cap?.reasons.join(" ") ?? "", /security not measured: no lockfile/);
+  assert.ok(score.categories.some((category) => category.key === "a11y" && category.status === "skipped"));
+
+  const markdown = renderScanMarkdown(scan);
+  assert.match(markdown, /OpenPitStop Score: \*\*49\/100/);
+  assert.match(markdown, /capped at 49: tests not measured/);
+});
+
+test("next: capped measurement gaps never print REPO FULLY FIXED", () => {
+  const repo = tempRepo(
+    scanFixture({
+      tests: { status: "skipped", total: 0, passed: 0, failed: 0, durationMs: 0, note: "no test framework detected" },
+      security: { status: "skipped", issues: [], note: "no lockfile" },
+    }),
+  );
+  try {
+    const next = computeNext(repo);
+    assert.equal(next.fullyFixed, false);
+    assert.match(next.pending.join(" "), /capped: tests not measured: no test framework detected, security not measured: no lockfile/);
+    assert.doesNotMatch(next.pending.join(" "), /fully fixed/i);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("next: fully measured clean repo can still be fully fixed", () => {
+  const repo = tempRepo(scanFixture());
+  try {
+    const next = computeNext(repo);
+    assert.equal(next.fullyFixed, true);
+    assert.match(next.pending.join(" "), /fully fixed/i);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

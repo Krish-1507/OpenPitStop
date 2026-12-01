@@ -14,10 +14,10 @@ function scoreFixture(verification?: ScanResult["verification"]): ScanResult {
     timestamp: "2026-01-01T00:00:00.000Z",
     repo: "/tmp/repo",
     language: "js",
-    dependencyGraph: { status: "skipped", circular: [], mostDependedOn: [], orphans: 0 },
+    dependencyGraph: { status: "ok", files: 1, circular: [], mostDependedOn: [], orphans: [] },
     security: { status: "ok", issues: [], summary: "" },
     duplication: { status: "skipped", cloneCount: 0, clones: [], summary: "" },
-    tests: { status: "skipped", total: 0, passed: 0, failed: 0, durationMs: 0, summary: "" },
+    tests: { status: "ok", total: 10, passed: 10, failed: 0, durationMs: 1, summary: "" },
     perf: { status: "skipped" },
     accessibility: { status: "skipped", issues: [] },
     reliability: { status: "skipped", flakyTests: [], raceSmells: [], runs: 0, durationMs: 0 },
@@ -68,6 +68,30 @@ test("score: failed typecheck and lint reduce the composite and are visible", ()
   assert.match(category.note ?? "", /typecheck failed/);
 });
 
+test("score: skipped tests and security cap the headline instead of vanishing", () => {
+  const base = scoreFixture();
+  const capped = computeScore({
+    ...base,
+    tests: { status: "skipped", total: 0, passed: 0, failed: 0, durationMs: 0, note: "no test framework detected" },
+    security: { status: "skipped", issues: [], note: "no lockfile" },
+  });
+  assert.equal(capped.score, 49);
+  assert.equal(capped.cap?.value, 49);
+  assert.match(capped.cap?.reasons.join(" ") ?? "", /tests not measured/);
+  assert.match(capped.cap?.reasons.join(" ") ?? "", /security not measured/);
+  assert.equal(capped.categories.find((category) => category.key === "tests")?.status, "skipped");
+  assert.equal(capped.categories.find((category) => category.key === "security")?.status, "skipped");
+  assert.equal(capped.analyzed, 1, "only the dependency graph ran");
+  assert.equal(capped.total, capped.categories.length);
+
+  const zeroTests = computeScore({
+    ...base,
+    tests: { status: "ok", total: 0, passed: 0, failed: 0, durationMs: 0 },
+  });
+  assert.equal(zeroTests.categories.find((category) => category.key === "tests")?.score, 50);
+  assert.equal(zeroTests.cap?.value, 59);
+});
+
 test("score: skipped verification is excluded, not counted as a pass", () => {
   const result = computeScore(
     scoreFixture({
@@ -89,8 +113,10 @@ test("score: skipped verification is excluded, not counted as a pass", () => {
       failedLayers: [],
     }),
   );
-  assert.equal(result.categories.some((category) => category.key === "verification"), false);
-  assert.equal(result.score, 100);
+  const verification = result.categories.find((category) => category.key === "verification");
+  assert.equal(verification?.status, "skipped");
+  assert.equal(verification?.score, 0);
+  assert.equal(result.score, 100, "a skipped optional layer is not counted as a pass or a failure");
 });
 
 test("npm audit: every advisory survives repository-level deduplication", () => {
@@ -111,18 +137,23 @@ test("npm audit: every advisory survives repository-level deduplication", () => 
       esbuild: {
         severity: "moderate",
         range: "<=0.24.0",
-        via: [{ title: "Development server request" }],
+        via: [
+          { title: "Development server request" },
+          { title: "Arbitrary code execution" },
+          "vite",
+        ],
         fixAvailable: false,
       },
     },
   };
   const issues = parseNpmAudit(JSON.stringify(report));
-  assert.equal(issues.length, 3);
+  assert.equal(issues.length, 4);
   assert.match(issues[0].description, /lodash: Prototype Pollution/);
   assert.match(issues[0].description, /fix available/);
+  assert.match(issues.map((issue) => issue.description).join("\n"), /esbuild: Arbitrary code execution/);
   const deduped = [...new Map(issues.map((issue) => [securityDedupeKey(issue), issue])).values()];
-  assert.equal(deduped.length, 3);
-  assert.equal(new Set(issues.map((issue) => securityDedupeKey(issue))).size, 3);
+  assert.equal(deduped.length, 4);
+  assert.equal(new Set(issues.map((issue) => securityDedupeKey(issue))).size, 4);
 });
 
 test("npm audit: same package advisory from two engines deduplicates only when text matches", () => {
@@ -190,3 +221,36 @@ test("diagnosis: Windows compiler locations keep the drive, line and column", ()
   assert.deepEqual(d.locations, ["C:\\repo\\src\\a.ts:4:7"]);
   assert.match(d.summary, /type mismatch/);
 });
+
+test("diagnosis: ESLint Windows paths keep every backslash", () => {
+  const d = diagnoseFailure(
+    "lint",
+    String.raw`C:\proj\src\App.jsx
+  4:2  error  unexpected console statement  no-console`,
+    false,
+  );
+  assert.deepEqual(d.locations, [String.raw`C:\proj\src\App.jsx`]);
+  assert.match(d.summary, /no-console/);
+
+  const located = diagnoseFailure(
+    "lint",
+    "C:\\proj\\src\\App.jsx:4:2  error  unexpected console statement  no-console",
+    false,
+  );
+  assert.deepEqual(located.locations, ["C:\\proj\\src\\App.jsx:4:2"]);
+
+  const doubled = diagnoseFailure(
+    "typecheck",
+    String.raw`src\\components\\Button.tsx(12,5): error TS6133: 'x' is declared but never read.`,
+    false,
+  );
+  assert.deepEqual(doubled.locations, [String.raw`src\\components\\Button.tsx:12:5`]);
+
+  const spaced = diagnoseFailure(
+    "typecheck",
+    String.raw`D:\KrishJ Web Portfolio\project\src\App.tsx(12,5): error TS2307: Cannot find module 'react'.`,
+    false,
+  );
+  assert.deepEqual(spaced.locations, [String.raw`D:\KrishJ Web Portfolio\project\src\App.tsx:12:5`]);
+});
+

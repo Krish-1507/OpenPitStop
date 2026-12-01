@@ -238,9 +238,10 @@ export function buildModel(repo: string): ReportModel {
     const sc = computeScore(latestScan);
     const analyzed =
       sc.analyzed < sc.total ? ` — ${sc.analyzed}/${sc.total} categories` : "";
+    const cap = sc.cap ? ` · capped at ${sc.cap.value}: ${sc.cap.reasons.join(", ")}` : "";
     lines.push({
       label: "OpenPitStop Score",
-      value: `${sc.score}/100 (${sc.grade})${analyzed}`,
+      value: `${sc.score}/100 (${sc.grade})${analyzed}${cap}`,
       color: gradeColor(sc.grade),
     });
   }

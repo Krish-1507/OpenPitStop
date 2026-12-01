@@ -19,8 +19,8 @@
     }
   ],
   "score": {
-    "min": 85,
-    "max": 100
+    "min": 50,
+    "max": 50
   },
-  "notes": "Only same-file async callees are proven; imported callees are deliberately not guessed. The fixture has no tests, so the repository-level no-tests finding is also expected."
+  "notes": "Only same-file async callees are proven; imported callees are deliberately not guessed. The fixture has no tests, so the repository-level no-tests finding is also expected. A confirmed no-tests finding caps the overall score at 50."
 }

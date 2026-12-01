@@ -507,14 +507,18 @@ export function computeNext(repo: string): NextState {
   const openIssues =
     security > 0 || clusters > 0 || circular > 0 || testFailed > 0 || dup > 0 || a11y > 0 || devex > 0;
 
-  const score = (() => {
+  const scoreResult = (() => {
     try {
-      return computeScore(scan).score;
+      return computeScore(scan);
     } catch {
-      return 0;
+      return undefined;
     }
   })();
-  const fullyFixed = !openIssues && score >= 60;
+  const score = scoreResult?.score ?? 0;
+  // "Fully fixed" means no open findings AND no unmeasured required signal.
+  // A capped score (no tests, no security audit, failed graph) is not a clean
+  // bill of health, even when the categories that did run are green.
+  const fullyFixed = !openIssues && score >= 60 && !scoreResult?.cap;
 
   const topId =
     topClusterId(scan.clusters?.filter((c) => c.rootCause.id && !driven.has(c.rootCause.id))) ??
@@ -532,12 +536,14 @@ export function computeNext(repo: string): NextState {
       nextCommand = plan[0].command;
       why = plan[0].why;
     } else {
-      // No findings but score < 60 → essentially an empty repo. Re-scan with real source.
+      const reason = scoreResult?.cap?.reasons.join(", ");
       plan = [
         {
           command: "pitstop scan",
           priority: P_BASELINE,
-          why: `repo is empty — add real source and re-scan for a meaningful read (score is ${score}/100 with zero findings, which is not a clean bill of health).`,
+          why: reason
+            ? `no open findings, but the score is capped at ${scoreResult?.cap?.value}: ${reason}. Close that measurement gap, then re-scan.`
+            : `repo is empty — add real source and re-scan for a meaningful read (score is ${score}/100 with zero findings, which is not a clean bill of health).`,
         },
       ];
       nextCommand = "pitstop scan";
@@ -575,7 +581,14 @@ export function computeNext(repo: string): NextState {
   }
   if (pending.length === 0) {
     if (fullyFixed) pending.push("nothing open — repo is fully fixed ✓");
-    else pending.push(`no open findings but repo scores ${score}/100 — add real source and re-scan`);
+    else {
+      const reason = scoreResult?.cap?.reasons.join(", ");
+      pending.push(
+        reason
+          ? `no open findings, but the score is capped: ${reason} — close the gap, then re-scan`
+          : `no open findings but repo scores ${score}/100 — add real source and re-scan`,
+      );
+    }
   }
 
   const confidence: NextState["confidence"] =

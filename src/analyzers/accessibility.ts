@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { commandExists, safeExec, walkFiles, lineOf } from "./util.js";
+import { parse } from "@babel/parser";
+import { commandExists, safeExec, walkFiles } from "./util.js";
 import type { ScanIssue, AccessibilityResult } from "./types.js";
 
 const HTML_EXTS = [".html", ".htm"];
@@ -157,348 +158,319 @@ function parseAxe(json: any, file: string): ScanIssue[] {
 /* Static JSX structural pass (the reliable fallback)                  */
 /* ------------------------------------------------------------------ */
 
-interface JsxElement {
+/**
+ * Babel parses the real JSX tree, so comments, string literals, template
+ * literals and expression children cannot be mistaken for markup. The previous
+ * hand-written scanner had to balance quotes and braces itself and still
+ * treated a translation call as empty text. The AST is also linear: no
+ * per-element line scans or all-element descendant searches.
+ */
+interface AttrState {
+  present: boolean;
+  dynamic: boolean;
+  value: string;
+  node: any;
+}
+
+interface JsxInfo {
+  node: any;
+  /** Lowercase tag name for DOM elements, empty for custom components. */
   tag: string;
-  attrs: Record<string, string>;
-  selfClosing: boolean;
-  innerText: string;
+  dom: boolean;
   line: number;
-  /** Offset just after the opening tag; used to scope descendant lookups. */
-  start: number;
-  /** Offset just after the matching close tag (or EOF for an unclosed tag). */
-  end: number;
+  attrs: Map<string, AttrState>;
+  parent?: JsxInfo;
+  children: JsxInfo[];
+  hidden: boolean;
+  directText: string;
+  directUnknown: boolean;
+  text: string;
+  unknownText: boolean;
+  hasNamedDescendant: boolean;
+  hasDialogDescendant: boolean;
 }
 
-/**
- * Minimal JSX structure pass. This is deliberately a light stack-based parser
- * (tag name + attributes + matching close tag + text content), not a full AST.
- * It is tolerant of most real JSX and ignores JSX comments. It is not a DOM.
- */
-interface TagToken {
-  kind: "open" | "close";
-  tag: string;
-  attrsText: string;
-  start: number;
-  end: number;
-  selfClosing: boolean;
-}
+const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea", "summary"]);
+const BUTTON_INPUTS = new Set(["button", "submit", "reset"]);
 
-/**
- * Scan one JSX tag without being fooled by `>` inside a quoted attribute,
- * an arrow function, or another braced expression. The old regex stopped at
- * `onClick={() => ...}`, which silently dropped every attribute after it and
- * manufactured "missing label" findings on correctly labelled controls.
- */
-function scanTag(content: string, at: number): TagToken | null {
-  let i = at + 1;
-  const closing = content[i] === "/";
-  if (closing) i++;
-  if (!/[A-Za-z]/.test(content[i] ?? "")) return null;
-
-  const nameStart = i;
-  while (i < content.length && /[A-Za-z0-9_.:-]/.test(content[i])) i++;
-  const tag = content.slice(nameStart, i);
-
-  if (closing) {
-    while (i < content.length && content[i] !== ">") i++;
-    if (i >= content.length) return null;
-    return { kind: "close", tag, attrsText: "", start: at, end: i + 1, selfClosing: false };
+function parseSource(content: string): any {
+  try {
+    return parse(content, {
+      sourceType: "unambiguous",
+      errorRecovery: true,
+      plugins: ["typescript", "jsx", "decorators-legacy", "classProperties", "importAttributes"],
+    });
+  } catch {
+    // Unparseable source is an analysis gap, not a reason to invent findings.
+    return null;
   }
+}
 
-  let quote: string | null = null;
-  let braces = 0;
-  for (; i < content.length; i++) {
-    const ch = content[i];
-    if (quote) {
-      if (ch === "\\") i++;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "{") {
-      braces++;
-      continue;
-    }
-    if (ch === "}") {
-      if (braces > 0) braces--;
-      continue;
-    }
-    if (ch === ">" && braces === 0) {
-      let slash = i - 1;
-      while (slash > nameStart && /\s/.test(content[slash])) slash--;
-      const selfClosing = content[slash] === "/";
-      const attrsText = content.slice(nameStart + tag.length, selfClosing ? slash : i);
-      return { kind: "open", tag, attrsText, start: at, end: i + 1, selfClosing };
-    }
+function jsxName(node: any): string {
+  if (!node) return "";
+  if (node.type === "JSXIdentifier") return String(node.name);
+  if (node.type === "JSXNamespacedName") return jsxName(node.namespace) + ":" + jsxName(node.name);
+  if (node.type === "JSXMemberExpression") return jsxName(node.object) + "." + jsxName(node.property);
+  return "";
+}
+
+function literalText(node: any): { value: string; dynamic: boolean } {
+  if (!node) return { value: "", dynamic: false };
+  switch (node.type) {
+    case "StringLiteral":
+      return { value: String(node.value ?? ""), dynamic: false };
+    case "NumericLiteral":
+      return { value: String(node.value ?? ""), dynamic: false };
+    case "BooleanLiteral":
+      return { value: String(node.value ?? ""), dynamic: false };
+    case "NullLiteral":
+      return { value: "", dynamic: false };
+    case "TemplateLiteral":
+      return node.expressions?.length
+        ? { value: "", dynamic: true }
+        : { value: String(node.quasis?.[0]?.value?.cooked ?? node.quasis?.[0]?.value?.raw ?? ""), dynamic: false };
+    case "JSXExpressionContainer":
+      return literalText(node.expression);
+    case "JSXEmptyExpression":
+      return { value: "", dynamic: false };
+    case "JSXElement":
+    case "JSXFragment":
+      return { value: "", dynamic: false };
+    default:
+      return { value: "", dynamic: true };
   }
-  return null;
 }
 
-/** Skip a balanced JSX expression, including strings and comments inside it. */
-function skipBraced(content: string, at: number): number {
-  let depth = 0;
-  let quote: string | null = null;
-  for (let i = at; i < content.length; i++) {
-    const ch = content[i];
-    if (quote) {
-      if (ch === "\\") i++;
-      else if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "/" && content[i + 1] === "/") {
-      const newline = content.indexOf("\n", i + 2);
-      i = newline === -1 ? content.length : newline;
-      continue;
-    }
-    if (ch === "/" && content[i + 1] === "*") {
-      const close = content.indexOf("*/", i + 2);
-      i = close === -1 ? content.length : close + 1;
-      continue;
-    }
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth <= 0) return i + 1;
-    }
-  }
-  return content.length;
-}
-
-/** Parse JSX structurally, pairing tags and keeping offsets for descendant checks. */
-function parseJsx(content: string): JsxElement[] {
-  const elements: JsxElement[] = [];
-  const stack: JsxElement[] = [];
-  let i = 0;
-
-  while (i < content.length) {
-    if (content.startsWith("{/*", i)) {
-      const close = content.indexOf("*/}", i + 3);
-      i = close === -1 ? content.length : close + 3;
-      continue;
-    }
-    if (content.startsWith("<!--", i)) {
-      const close = content.indexOf("-->", i + 4);
-      i = close === -1 ? content.length : close + 3;
-      continue;
-    }
-    // Do not skip braced expressions here: JSX is commonly returned from
-    // inside a function body or an `items.map(...)` expression, and skipping
-    // the braces would hide every element in the file.
-    if (content[i] !== "<") {
-      i++;
-      continue;
-    }
-
-    const token = scanTag(content, i);
-    if (!token) {
-      i++;
-      continue;
-    }
-    if (token.kind === "close") {
-      for (let s = stack.length - 1; s >= 0; s--) {
-        if (stack[s].tag === token.tag) {
-          const open = stack.splice(s, 1)[0];
-          open.end = token.end;
-          break;
-        }
-      }
-      i = token.end;
-      continue;
-    }
-
-    const el: JsxElement = {
-      tag: token.tag,
-      attrs: parseAttrs(token.attrsText),
-      selfClosing: token.selfClosing,
-      innerText: "",
-      line: lineOf(content, token.start),
-      start: token.end,
-      end: token.selfClosing ? token.end : content.length,
-    };
-    elements.push(el);
-    if (!token.selfClosing) stack.push(el);
-    i = token.end;
-  }
-
-  const hiddenRanges = elements
-    .filter((el) => attr(el.attrs, "aria-hidden").toLowerCase() === "true")
-    .map((el): [number, number] => [el.start, el.end]);
-  for (const el of elements) el.innerText = textBetween(content, el.start, el.end, hiddenRanges);
-  return elements;
-}
-
-/**
- * Visible text with tags removed and whitespace collapsed. A simple braced
- * expression is kept because `{label}` and `{"Save"}` render text; a block,
- * arrow, map, call or JSX expression is not treated as a name.
- */
-function textBetween(
-  content: string,
-  from: number,
-  to: number,
-  hidden: Array<[number, number]> = [],
-): string {
-  let text = "";
-  let i = from;
-  while (i < to) {
-    const hiddenRange = hidden.find(([start, end]) => i >= start && i < end);
-    if (hiddenRange) {
-      i = Math.min(hiddenRange[1], to);
-      continue;
-    }
-    if (content.startsWith("{/*", i)) {
-      const close = content.indexOf("*/}", i + 3);
-      i = close === -1 || close >= to ? to : close + 3;
-      continue;
-    }
-    if (content[i] === "<") {
-      const token = scanTag(content, i);
-      if (token) {
-        i = Math.min(token.end, to);
-        continue;
-      }
-    }
-    if (content[i] === "{") {
-      const end = Math.min(skipBraced(content, i), to);
-      const expr = content.slice(i + 1, Math.max(i + 1, end - 1)).trim();
-      if (isTextExpression(expr)) text += ` ${expr} `;
-      i = end;
-      continue;
-    }
-    text += content[i];
-    i++;
-  }
-  return text
-    .replace(/&(?:[a-z]+|#\d+|#x[0-9a-f]+);/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isTextExpression(expr: string): boolean {
-  if (!expr || /[<>]|=>|\(|\)|&&|\|\||\bmap\b|\bfunction\b/.test(expr)) return false;
-  return /["'`\w$]/.test(expr);
-}
-
-/** Parse a tag's attribute text into a name -> value map (values may be quoted). */
-function parseAttrs(text: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  let i = 0;
-  while (i < text.length) {
-    while (i < text.length && /\s/.test(text[i])) i++;
-    if (i >= text.length) break;
-    if (text[i] === "{") {
-      i = skipBraced(text, i);
-      continue;
-    }
-    if (!/[A-Za-z_:]/.test(text[i])) {
-      i++;
-      continue;
-    }
-    const nameStart = i;
-    i++;
-    while (i < text.length && /[\w:.-]/.test(text[i])) i++;
-    const name = text.slice(nameStart, i);
-    attrs[name] = "";
-    attrs[`${name}::present`] = "";
-    while (i < text.length && /\s/.test(text[i])) i++;
-    if (text[i] !== "=") continue;
-    i++;
-    while (i < text.length && /\s/.test(text[i])) i++;
-    let value = "";
-    const quote = text[i];
-    if (quote === '"' || quote === "'" || quote === "`") {
-      i++;
-      const valueStart = i;
-      while (i < text.length && text[i] !== quote) {
-        if (text[i] === "\\") i++;
-        i++;
-      }
-      value = text.slice(valueStart, i);
-      if (i < text.length) i++;
-    } else if (text[i] === "{") {
-      const end = skipBraced(text, i);
-      value = text.slice(i + 1, Math.max(i + 1, end - 1));
-      i = end;
-    } else {
-      const valueStart = i;
-      while (i < text.length && !/\s/.test(text[i])) i++;
-      value = text.slice(valueStart, i);
-    }
-    attrs[name] = value;
+function attrsOf(opening: any): Map<string, AttrState> {
+  const attrs = new Map<string, AttrState>();
+  for (const attr of opening?.attributes ?? []) {
+    if (attr?.type !== "JSXAttribute") continue;
+    const name = jsxName(attr.name);
+    if (!name) continue;
+    const literal = literalText(attr.value);
+    attrs.set(name, {
+      present: true,
+      dynamic: literal.dynamic,
+      value: literal.value,
+      node: attr.value,
+    });
   }
   return attrs;
 }
 
-const hasAttr = (attrs: Record<string, string>, name: string): boolean =>
-  `${name}::present` in attrs;
-
-const attr = (attrs: Record<string, string>, name: string): string =>
-  (attrs[name] ?? "").trim();
-
-const hasNonEmptyAttr = (attrs: Record<string, string>, name: string): boolean =>
-  hasAttr(attrs, name) && attr(attrs, name).length > 0;
-
-function isPropagationOnly(handler: string): boolean {
-  if (!/stopPropagation|preventDefault/.test(handler)) return false;
-  const body = handler
-    .replace(/^[\s\S]*?=>\s*/, "")
-    .replace(/\b(?:e|ev|event)\.(?:stopPropagation|preventDefault)\(\)\s*;?/g, "")
-    .replace(/[{};\s]/g, "");
-  return body.length === 0;
+function attrState(info: JsxInfo, name: string): AttrState | undefined {
+  return info.attrs.get(name);
 }
 
-function isInAriaHiddenSubtree(el: JsxElement, elements: JsxElement[]): boolean {
-  if (attr(el.attrs, "aria-hidden").toLowerCase() === "true") return true;
-  return elements.some(
-    (parent) =>
-      parent !== el &&
-      parent.start <= el.start &&
-      parent.end >= el.end &&
-      attr(parent.attrs, "aria-hidden").toLowerCase() === "true",
-  );
+function hasAttr(info: JsxInfo, name: string): boolean {
+  return info.attrs.has(name);
 }
 
-function hasDialogDescendant(el: JsxElement, elements: JsxElement[]): boolean {
-  return elements.some(
-    (child) =>
-      child !== el &&
-      child.start >= el.start &&
-      child.end <= el.end &&
-      (attr(child.attrs, "role").toLowerCase() === "dialog" ||
-        attr(child.attrs, "role").toLowerCase() === "alertdialog" ||
-        attr(child.attrs, "aria-modal").toLowerCase() === "true"),
-  );
+function attrValue(info: JsxInfo, name: string): string {
+  const state = info.attrs.get(name);
+  return state && !state.dynamic ? state.value : "";
 }
 
-function hasAccessibleDescendant(el: JsxElement, elements: JsxElement[]): boolean {
-  return elements.some((child) => {
-    if (child === el || child.start < el.start || child.end > el.end) return false;
-    if (isInAriaHiddenSubtree(child, elements)) return false;
-    if (child.tag.toLowerCase() === "img" && hasNonEmptyAttr(child.attrs, "alt")) return true;
-    if (hasNonEmptyAttr(child.attrs, "aria-label") || hasNonEmptyAttr(child.attrs, "aria-labelledby")) return true;
-    return child.tag.toLowerCase() === "svg" && hasNonEmptyAttr(child.attrs, "title");
-  });
+function hasNonEmptyAttr(info: JsxInfo, name: string): boolean {
+  const state = info.attrs.get(name);
+  if (!state) return false;
+  return state.dynamic || state.value.trim().length > 0;
 }
 
-const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea", "summary"]);
+function normalizeText(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function expressionText(expression: any): { value: string; dynamic: boolean } {
+  if (!expression) return { value: "", dynamic: false };
+  if (expression.type === "JSXElement" || expression.type === "JSXFragment") {
+    return { value: "", dynamic: false };
+  }
+  const literal = literalText(expression);
+  if (literal.dynamic) return literal;
+  return literal;
+}
+
+function isStopCall(node: any): boolean {
+  if (node?.type !== "CallExpression") return false;
+  const callee = node.callee;
+  if (callee?.type !== "MemberExpression" || callee.computed) return false;
+  if (!["stopPropagation", "preventDefault"].includes(String(callee.property?.name ?? ""))) return false;
+  return callee.object?.type === "Identifier" || callee.object?.type === "ThisExpression";
+}
+
+function isPropagationOnly(node: any): boolean {
+  if (!node) return true;
+  if (node.type === "JSXEmptyExpression") return true;
+  if (isStopCall(node)) return true;
+  if (node.type !== "ArrowFunctionExpression" && node.type !== "FunctionExpression") return false;
+  const body = node.body;
+  if (!body) return true;
+  if (body.type === "BlockStatement") {
+    return (body.body ?? []).every((statement: any) =>
+      statement?.type === "ExpressionStatement" ? isStopCall(statement.expression) : false,
+    );
+  }
+  return isStopCall(body);
+}
+
+function isDialogElement(info: JsxInfo): boolean {
+  const role = attrValue(info, "role").toLowerCase();
+  return role === "dialog" || role === "alertdialog" || attrValue(info, "aria-modal").toLowerCase() === "true";
+}
+
+function isBackdrop(info: JsxInfo): boolean {
+  const className = attrValue(info, "className") + " " + attrValue(info, "class");
+  return /(^|[\s-])(backdrop|overlay)([\s-]|$)/i.test(className);
+}
+
+function ownAccessibleName(info: JsxInfo): boolean {
+  if (hasNonEmptyAttr(info, "aria-label") || hasNonEmptyAttr(info, "aria-labelledby") || hasNonEmptyAttr(info, "title")) {
+    return true;
+  }
+  if (info.tag === "img" && hasNonEmptyAttr(info, "alt")) return true;
+  if (info.tag === "input" && BUTTON_INPUTS.has(attrValue(info, "type").toLowerCase()) && hasNonEmptyAttr(info, "value")) {
+    return true;
+  }
+  return false;
+}
+
+function collectJsx(content: string): JsxInfo[] {
+  const ast = parseSource(content);
+  if (!ast) return [];
+  const elements: JsxInfo[] = [];
+
+  const walk = (node: any, parent: JsxInfo | undefined, inheritedHidden: boolean): void => {
+    if (!node || typeof node !== "object") return;
+
+    if (node.type === "JSXText") {
+      if (parent) parent.directText += String(node.value ?? "");
+      return;
+    }
+
+    if (node.type === "JSXElement") {
+      const rawTag = jsxName(node.openingElement?.name);
+      const dom = /^[a-z]/.test(rawTag) && !rawTag.includes(".");
+      const attrs = attrsOf(node.openingElement);
+      const hidden = inheritedHidden || (attrs.get("aria-hidden")?.value ?? "").toLowerCase() === "true";
+      const info: JsxInfo = {
+        node,
+        tag: dom ? rawTag : "",
+        dom,
+        line: node.loc?.start?.line ?? 1,
+        attrs,
+        parent,
+        children: [],
+        hidden,
+        directText: "",
+        directUnknown: false,
+        text: "",
+        unknownText: false,
+        hasNamedDescendant: false,
+        hasDialogDescendant: false,
+      };
+      if (parent) parent.children.push(info);
+      elements.push(info);
+      for (const child of node.children ?? []) walk(child, info, hidden);
+      finalize(info);
+      return;
+    }
+
+    if (node.type === "JSXFragment") {
+      for (const child of node.children ?? []) walk(child, parent, inheritedHidden);
+      return;
+    }
+
+    if (node.type === "JSXExpressionContainer") {
+      const expression = node.expression;
+      if (parent && expression) {
+        if (expression.type === "JSXElement" || expression.type === "JSXFragment") {
+          walk(expression, parent, inheritedHidden);
+        } else {
+          const text = expressionText(expression);
+          if (text.dynamic) parent.directUnknown = true;
+          else parent.directText += text.value;
+          walk(expression, parent, inheritedHidden);
+        }
+      } else if (expression) {
+        walk(expression, parent, inheritedHidden);
+      }
+      return;
+    }
+
+    if (node.type === "JSXSpreadChild") {
+      if (parent) parent.directUnknown = true;
+      return;
+    }
+
+    for (const key of Object.keys(node)) {
+      if (key === "loc" || key === "start" || key === "end" || key === "extra" || key === "leadingComments" || key === "trailingComments") continue;
+      const value = node[key];
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          if (child && typeof child === "object" && typeof child.type === "string") walk(child, parent, inheritedHidden);
+        }
+      } else if (value && typeof value === "object" && typeof value.type === "string") {
+        walk(value, parent, inheritedHidden);
+      }
+    }
+  };
+
+  walk(ast.program, undefined, false);
+  return elements;
+}
+
+function finalize(info: JsxInfo): void {
+  let text = info.directText;
+  let unknown = info.directUnknown;
+  let named = false;
+  let dialog = false;
+  for (const child of info.children) {
+    if (child.hidden) continue;
+    text += child.text;
+    unknown = unknown || child.unknownText;
+    named = named || ownAccessibleName(child) || child.hasNamedDescendant;
+    dialog = dialog || isDialogElement(child) || child.hasDialogDescendant;
+  }
+  info.text = normalizeText(text);
+  info.unknownText = unknown;
+  info.hasNamedDescendant = named;
+  info.hasDialogDescendant = dialog;
+}
+
+function labelText(info: JsxInfo): boolean {
+  for (let ancestor = info.parent; ancestor; ancestor = ancestor.parent) {
+    if (ancestor.dom && ancestor.tag === "label" && !ancestor.hidden) {
+      if (ancestor.text.length > 0 || ancestor.unknownText || ownAccessibleName(ancestor)) return true;
+    }
+  }
+  return false;
+}
 
 export function lintJsx(content: string, file: string, _repo: string): ScanIssue[] {
+  const elements = collectJsx(content);
+  if (elements.length === 0) return [];
   const issues: ScanIssue[] = [];
-  const elements = parseJsx(content);
+
+  const labelsByFor = new Map<string, JsxInfo>();
+  for (const element of elements) {
+    if (!element.dom || element.tag !== "label" || element.hidden) continue;
+    const target = attrValue(element, "htmlFor") || attrValue(element, "for");
+    if (target) labelsByFor.set(target, element);
+  }
+  const associatedLabel = (info: JsxInfo): boolean => {
+    if (labelText(info)) return true;
+    const id = attrValue(info, "id");
+    if (!id) return false;
+    const label = labelsByFor.get(id);
+    return !!label && (label.text.length > 0 || label.unknownText || ownAccessibleName(label));
+  };
 
   for (const el of elements) {
-    if (isInAriaHiddenSubtree(el, elements)) continue;
-    const tag = el.tag.toLowerCase();
+    if (el.hidden || !el.dom) continue;
 
     // 1) <img> without alt text. An empty alt is valid for a decorative image.
-    if (tag === "img" && !hasAttr(el.attrs, "alt")) {
+    if (el.tag === "img" && !hasAttr(el, "alt")) {
       issues.push({
         type: "a11y",
         severity: "warning",
@@ -509,20 +481,15 @@ export function lintJsx(content: string, file: string, _repo: string): ScanIssue
     }
 
     // 2) Interactive controls missing an accessible name.
-    if (INTERACTIVE.has(tag)) {
-      const inputType = tag === "input" ? attr(el.attrs, "type").toLowerCase() : "";
+    if (INTERACTIVE.has(el.tag)) {
+      const inputType = el.tag === "input" ? attrValue(el, "type").toLowerCase() : "";
       if (inputType === "hidden") continue;
       const labelled =
-        hasNonEmptyAttr(el.attrs, "aria-label") ||
-        hasNonEmptyAttr(el.attrs, "aria-labelledby") ||
-        hasNonEmptyAttr(el.attrs, "title") ||
-        (tag === "input" && hasNonEmptyAttr(el.attrs, "alt")) ||
-        (tag === "input" &&
-          ["button", "submit", "reset"].includes(inputType) &&
-          hasNonEmptyAttr(el.attrs, "value"));
+        ownAccessibleName(el) ||
+        (el.tag === "input" && (associatedLabel(el) || hasNonEmptyAttr(el, "alt")));
       const hasText =
-        tag !== "input" && tag !== "select" && tag !== "textarea"
-          ? el.innerText.length > 0 || hasAccessibleDescendant(el, elements)
+        el.tag !== "input" && el.tag !== "select" && el.tag !== "textarea"
+          ? el.text.length > 0 || el.unknownText || el.hasNamedDescendant
           : false;
       if (!labelled && !hasText) {
         issues.push({
@@ -530,7 +497,7 @@ export function lintJsx(content: string, file: string, _repo: string): ScanIssue
           severity: "warning",
           file,
           line: el.line,
-          description: `<${tag}> has no accessible label (add aria-label, aria-labelledby, title, or ${tag === "a" || tag === "button" ? "visible text" : "a placeholder/id"})`,
+          description: "<" + el.tag + "> has no accessible label (add aria-label, aria-labelledby, title, or " + (el.tag === "a" || el.tag === "button" ? "visible text" : "a placeholder/id") + ")",
         });
       }
     }
@@ -540,24 +507,34 @@ export function lintJsx(content: string, file: string, _repo: string): ScanIssue
     // A backdrop, a modal wrapper, or a dialog's stopPropagation container is
     // not a keyboard control. Flagging those as "make it a button" was pure
     // noise. Only flag an actual click target that has no keyboard path.
-    if ((tag === "div" || tag === "span") && hasAttr(el.attrs, "onClick")) {
-      const handler = attr(el.attrs, "onClick");
-      const role = attr(el.attrs, "role").toLowerCase();
+    if ((el.tag === "div" || el.tag === "span") && hasAttr(el, "onClick")) {
+      const handler = el.attrs.get("onClick")?.node;
+      const role = attrValue(el, "role").toLowerCase();
+      const tabIndex = attrValue(el, "tabIndex");
+      const tabbable = hasAttr(el, "tabIndex") && (attrState(el, "tabIndex")?.dynamic || tabIndex !== "-1");
       const hasKeyboard =
-        (hasAttr(el.attrs, "onKeyDown") ||
-          hasAttr(el.attrs, "onKeyUp") ||
-          hasAttr(el.attrs, "onKeyPress")) &&
-        hasAttr(el.attrs, "tabIndex");
-      if (!handler || isPropagationOnly(handler)) continue;
+        (hasAttr(el, "onKeyDown") || hasAttr(el, "onKeyUp") || hasAttr(el, "onKeyPress")) && tabbable;
+      if (isPropagationOnly(handler)) continue;
       if (role === "dialog" || role === "alertdialog") continue;
-      if (hasDialogDescendant(el, elements)) continue;
+      if (el.hasDialogDescendant) continue;
+      if (isBackdrop(el)) continue;
       if (role.length > 0 && hasKeyboard) continue;
+      if (hasKeyboard) {
+        issues.push({
+          type: "a11y",
+          severity: "warning",
+          file,
+          line: el.line,
+          description: "clickable <" + el.tag + "> has keyboard handling but no role — add role=\"button\" so assistive technology announces it, or use a semantic <button>/<a>",
+        });
+        continue;
+      }
       issues.push({
         type: "a11y",
         severity: "warning",
         file,
         line: el.line,
-        description: `clickable <${tag}> is not keyboard-accessible — prefer a semantic <button>/<a> or add role="button", tabIndex, and onKeyDown`,
+        description: "clickable <" + el.tag + "> is not keyboard-accessible — prefer a semantic <button>/<a> or add role=\"button\", tabIndex, and onKeyDown",
       });
     }
   }

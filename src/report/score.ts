@@ -21,6 +21,11 @@ export interface CategoryScore {
   note?: string;
 }
 
+export interface ScoreCap {
+  value: number;
+  reasons: string[];
+}
+
 export interface ScoreResult {
   /** 0..100 composite (0 if no category could run). */
   score: number;
@@ -29,8 +34,10 @@ export interface ScoreResult {
   categories: CategoryScore[];
   /** Categories that actually ran and counted. */
   analyzed: number;
-  /** Total categories the model knows about. */
+  /** Total categories the model knows about, including skipped ones. */
   total: number;
+  /** Set when a missing required measurement limits the headline. */
+  cap?: ScoreCap;
 }
 
 const GRADE_BANDS: [number, string][] = [
@@ -85,25 +92,52 @@ export function penalty100(issues: { severity: string }[]): number {
 
 export function scoreCategories(r: ScanResult): CategoryScore[] {
   const cats: CategoryScore[] = [];
+  const skipped = (key: string, label: string, weight: number, status: string, note?: string): void => {
+    cats.push({
+      key,
+      label,
+      weight,
+      score: 0,
+      status: "skipped",
+      note: note ?? (status === "error" ? "analyzer failed" : "not measured"),
+    });
+  };
 
   const sec = r.security;
-  if (sec.status === "ok") {
-    cats.push({ key: "security", label: "Security", weight: 22, score: penalty100(sec.issues), status: "ok" });
+  if (sec) {
+    if (sec.status === "ok") {
+      cats.push({ key: "security", label: "Security", weight: 22, score: penalty100(sec.issues), status: "ok" });
+    } else {
+      skipped("security", "Security", 22, sec.status, sec.note);
+    }
   }
 
   const t = r.tests;
-  if (t.status === "ok") {
-    let s: number;
-    if (t.total === 0) {
-      s = 70; // no tests → neutral baseline, not a pass
+  if (t) {
+    if (t.status === "ok") {
+      let s: number;
+      if (t.total === 0) {
+        // A runner with no tests is a gap, not a neutral pass. The cap below
+        // makes the absent regression signal visible in the headline too.
+        s = 50;
+      } else {
+        s = Math.round((100 * t.passed) / t.total);
+        // Broken tests cap the score regardless of pass ratio — a red suite is red.
+        if (t.failed > 0) s = Math.min(s, 50);
+        if (t.coverage != null) s += t.coverage >= 80 ? 10 : t.coverage >= 60 ? 5 : 0;
+        s = clamp(s);
+      }
+      cats.push({
+        key: "tests",
+        label: "Tests",
+        weight: 20,
+        score: s,
+        status: "ok",
+        ...(t.total === 0 ? { note: "test runner reported zero tests" } : {}),
+      });
     } else {
-      s = Math.round((100 * t.passed) / t.total);
-      // Broken tests cap the score regardless of pass ratio — a red suite is red.
-      if (t.failed > 0) s = Math.min(s, 50);
-      if (t.coverage != null) s += t.coverage >= 80 ? 10 : t.coverage >= 60 ? 5 : 0;
-      s = clamp(s);
+      skipped("tests", "Tests", 20, t.status, t.note);
     }
-    cats.push({ key: "tests", label: "Tests", weight: 20, score: s, status: "ok" });
   }
 
   const v = r.verification;
@@ -125,70 +159,100 @@ export function scoreCategories(r: ScanResult): CategoryScore[] {
           ? `${ran.length} configured check(s) passed`
           : `${failed.map((layer) => layer.kind).join(", ")} failed${failed[0]?.diagnosis?.summary ? `: ${failed[0].diagnosis.summary}` : ""}`,
       });
+    } else {
+      skipped("verification", "Verification", 15, "skipped", "no verification layer configured");
     }
   }
 
   const dg = r.dependencyGraph;
-  if (dg.status === "ok") {
-    cats.push({
-      key: "graph",
-      label: "Dependency graph",
-      weight: 10,
-      score: clamp(100 - dg.circular.length * 15 - dg.orphans.length),
-      status: "ok",
-    });
+  if (dg) {
+    if (dg.status === "ok") {
+      cats.push({
+        key: "graph",
+        label: "Dependency graph",
+        weight: 10,
+        score: clamp(100 - dg.circular.length * 15 - dg.orphans.length),
+        status: "ok",
+      });
+    } else {
+      skipped("graph", "Dependency graph", 10, dg.status, dg.note);
+    }
   }
 
   const dup = r.duplication;
-  if (dup.status === "ok") {
-    cats.push({ key: "duplication", label: "Duplication", weight: 10, score: clamp(100 - dup.cloneCount * 8), status: "ok" });
+  if (dup) {
+    if (dup.status === "ok") {
+      cats.push({ key: "duplication", label: "Duplication", weight: 10, score: clamp(100 - dup.cloneCount * 8), status: "ok" });
+    } else {
+      skipped("duplication", "Duplication", 10, dup.status, dup.note);
+    }
   }
 
   const p = r.perf;
-  if (p.status === "ok") {
-    let s = 80;
-    if (p.buildTimeMs != null) s = p.buildTimeMs < 10_000 ? 100 : p.buildTimeMs < 30_000 ? 80 : p.buildTimeMs < 60_000 ? 60 : 40;
-    if (p.bundleSizeBytes != null && p.bundleSizeBytes > 512 * 1024) s -= 20;
-    cats.push({ key: "perf", label: "Performance", weight: 10, score: clamp(s), status: "ok" });
+  if (p) {
+    if (p.status === "ok") {
+      let s = 80;
+      if (p.buildTimeMs != null) s = p.buildTimeMs < 10_000 ? 100 : p.buildTimeMs < 30_000 ? 80 : p.buildTimeMs < 60_000 ? 60 : 40;
+      if (p.bundleSizeBytes != null && p.bundleSizeBytes > 512 * 1024) s -= 20;
+      cats.push({ key: "perf", label: "Performance", weight: 10, score: clamp(s), status: "ok" });
+    } else {
+      skipped("perf", "Performance", 10, p.status, p.note);
+    }
   }
 
   const a = r.accessibility;
-  if (a.status === "ok") {
-    cats.push({ key: "a11y", label: "Accessibility", weight: 10, score: penalty100(a.issues), status: "ok" });
+  if (a) {
+    if (a.status === "ok") {
+      cats.push({ key: "a11y", label: "Accessibility", weight: 10, score: penalty100(a.issues), status: "ok" });
+    } else {
+      skipped("a11y", "Accessibility", 10, a.status, a.note);
+    }
   }
 
   const rel = r.reliability;
-  if (rel.status === "ok") {
-    cats.push({
-      key: "reliability",
-      label: "Reliability",
-      weight: 8,
-      score: clamp(100 - rel.flakyTests.length * 15 - rel.raceSmells.length * 8),
-      status: "ok",
-    });
+  if (rel) {
+    if (rel.status === "ok") {
+      cats.push({
+        key: "reliability",
+        label: "Reliability",
+        weight: 8,
+        score: clamp(100 - rel.flakyTests.length * 15 - rel.raceSmells.length * 8),
+        status: "ok",
+      });
+    } else {
+      skipped("reliability", "Reliability", 8, rel.status, rel.note);
+    }
   }
 
   const dx = r.devex;
-  if (dx.status === "ok") {
-    cats.push({
-      key: "devex",
-      label: "DevEx",
-      weight: 5,
-      score: clamp(100 - dx.unusedExports.length * 3 - dx.duplicateFunctions.length * 5),
-      status: "ok",
-    });
+  if (dx) {
+    if (dx.status === "ok") {
+      cats.push({
+        key: "devex",
+        label: "DevEx",
+        weight: 5,
+        score: clamp(100 - dx.unusedExports.length * 3 - dx.duplicateFunctions.length * 5),
+        status: "ok",
+      });
+    } else {
+      skipped("devex", "DevEx", 5, dx.status, dx.note);
+    }
   }
 
   const lg = r.ledger;
-  if (lg && lg.status === "ok") {
-    const charged = lg.evidence.filter((e) => e.doubleCharged).length;
-    cats.push({
-      key: "ledger",
-      label: "Ledger idempotency",
-      weight: 5,
-      score: charged > 0 ? 0 : 100,
-      status: "ok",
-    });
+  if (lg) {
+    if (lg.status === "ok") {
+      const charged = lg.evidence.filter((e) => e.doubleCharged).length;
+      cats.push({
+        key: "ledger",
+        label: "Ledger idempotency",
+        weight: 5,
+        score: charged > 0 ? 0 : 100,
+        status: "ok",
+      });
+    } else {
+      skipped("ledger", "Ledger idempotency", 5, lg.status, lg.note);
+    }
   }
 
   return cats;
@@ -207,9 +271,47 @@ export function computeScore(r: ScanResult, opts: ScoreOptions = {}): ScoreResul
   if (totalWeight > 0) {
     score = included.reduce((s, c) => s + c.score * c.weight, 0) / totalWeight;
   }
+
+  // Skipped categories used to disappear into a re-normalised average. That
+  // made a repository with no tests, no security audit and no accessibility
+  // check look like 100/100 if the few categories that ran were clean. Unknown
+  // is not a pass: cap the headline when a required signal is absent, and say
+  // why on the same line.
+  const reasons: string[] = [];
+  let capValue = 100;
+  const testsUnmeasured = !r.tests || r.tests.status !== "ok" || r.tests.total === 0;
+  const securityUnmeasured = !r.security || r.security.status !== "ok";
+  const graphUnmeasured = !!r.dependencyGraph && r.dependencyGraph.status !== "ok";
+  if (testsUnmeasured) {
+    reasons.push(
+      r.tests?.status === "ok"
+        ? "no tests were discovered"
+        : r.tests?.note
+          ? `tests not measured: ${r.tests.note}`
+          : `tests ${r.tests?.status ?? "not run"}`,
+    );
+    capValue = Math.min(capValue, 59);
+  }
+  if (securityUnmeasured) {
+    reasons.push(r.security?.note ? `security not measured: ${r.security.note}` : `security ${r.security?.status ?? "not run"}`);
+    capValue = Math.min(capValue, 69);
+  }
+  if (testsUnmeasured && securityUnmeasured) capValue = Math.min(capValue, 49);
+  if (graphUnmeasured) {
+    reasons.push(`dependency graph ${r.dependencyGraph?.status}`);
+    capValue = Math.min(capValue, 79);
+  }
   if (opts.integrityPenalty) score -= opts.integrityPenalty;
-  score = Math.max(0, Math.min(100, Math.round(score)));
-  return { score, grade: gradeOf(score), categories, analyzed: included.length, total: categories.length };
+  score = Math.max(0, Math.min(capValue, Math.round(score)));
+  const cap = capValue < 100 ? { value: capValue, reasons } : undefined;
+  return {
+    score,
+    grade: gradeOf(score),
+    categories,
+    analyzed: included.length,
+    total: categories.length,
+    ...(cap ? { cap } : {}),
+  };
 }
 
 /** Shield-style SVG badge, single file, no external assets — README-ready. */
