@@ -51,6 +51,18 @@ test("score honesty: a clean-looking repo with no tests and no security audit is
   const markdown = renderScanMarkdown(scan);
   assert.match(markdown, /OpenPitStop Score: \*\*49\/100/);
   assert.match(markdown, /capped at 49: tests not measured/);
+
+  const nothingMeasured = computeScore({
+    ...scan,
+    dependencyGraph: { status: "skipped", files: 0, circular: [], mostDependedOn: [], orphans: [] },
+    duplication: { status: "skipped", cloneCount: 0, clones: [], note: "jscpd not found" },
+    perf: { status: "skipped", buildTimeMs: 0, bundleSizeBytes: 0, note: "no build script" },
+    devex: { status: "skipped", unusedExports: [], duplicateFunctions: [] },
+  });
+  assert.ok(nothingMeasured.score <= 49, "nothing measured cannot look clean");
+  assert.equal(nothingMeasured.cap?.value, 49);
+  assert.match(nothingMeasured.cap?.reasons.join(" ") ?? "", /dependency graph skipped/);
+  assert.ok(nothingMeasured.analyzed < nothingMeasured.total);
 });
 
 test("next: capped measurement gaps never print REPO FULLY FIXED", () => {
