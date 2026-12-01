@@ -65,6 +65,17 @@ test("score honesty: a clean-looking repo with no tests and no security audit is
   assert.ok(nothingMeasured.analyzed < nothingMeasured.total);
 });
 
+test("score honesty: a missing dependency graph is treated as unmeasured", () => {
+  const missingGraph = scanFixture();
+  delete (missingGraph as { dependencyGraph?: unknown }).dependencyGraph;
+
+  const score = computeScore(missingGraph);
+  assert.equal(score.score, 79);
+  assert.equal(score.cap?.value, 79);
+  assert.match(score.cap?.reasons.join(" ") ?? "", /dependency graph not measured \(field absent\)/);
+  assert.ok(score.analyzed < score.total);
+});
+
 test("next: capped measurement gaps never print REPO FULLY FIXED", () => {
   const repo = tempRepo(
     scanFixture({

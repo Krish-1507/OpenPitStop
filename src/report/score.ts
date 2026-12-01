@@ -281,7 +281,9 @@ export function computeScore(r: ScanResult, opts: ScoreOptions = {}): ScoreResul
   let capValue = 100;
   const testsUnmeasured = !r.tests || r.tests.status !== "ok" || r.tests.total === 0;
   const securityUnmeasured = !r.security || r.security.status !== "ok";
-  const graphUnmeasured = !!r.dependencyGraph && r.dependencyGraph.status !== "ok";
+  // Older or incomplete persisted records may omit the graph entirely. A missing
+  // measurement is not a clean pass, so treat it exactly like a skipped graph.
+  const graphUnmeasured = !r.dependencyGraph || r.dependencyGraph.status !== "ok";
   if (testsUnmeasured) {
     reasons.push(
       r.tests?.status === "ok"
@@ -298,7 +300,11 @@ export function computeScore(r: ScanResult, opts: ScoreOptions = {}): ScoreResul
   }
   if (testsUnmeasured && securityUnmeasured) capValue = Math.min(capValue, 49);
   if (graphUnmeasured) {
-    reasons.push(`dependency graph ${r.dependencyGraph?.status}`);
+    reasons.push(
+      r.dependencyGraph
+        ? `dependency graph ${r.dependencyGraph.status}`
+        : "dependency graph not measured (field absent)",
+    );
     capValue = Math.min(capValue, 79);
   }
   if (opts.integrityPenalty) score -= opts.integrityPenalty;

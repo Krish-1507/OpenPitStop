@@ -17,9 +17,11 @@ All notable changes to this project are documented here.
   instead of taking 8.8 seconds.
 - A skipped category no longer vanishes from the headline. Tests and security
   are required signals: missing tests cap the OpenPitStop Score at 59, missing
-  security at 69, and both at 49; a skipped dependency graph caps it at 79.
-  The cap and its reasons are printed next to the score, and `REPO FULLY FIXED`
-  is withheld until every required signal is measured.
+  security at 69, and both at 49; a skipped dependency graph caps it at 79, and
+  an older or incomplete persisted record that omits the graph field is treated
+  the same way rather than scoring as a clean pass. The cap and its reasons are
+  printed next to the score, and `REPO FULLY FIXED` is withheld until every
+  required signal is measured.
 - A confirmed `no-tests` audit finding now caps the structural audit score at
   50, so a repository with zero tests cannot receive a near-perfect overall
   grade. The audit headline is labelled "Structural audit" so it cannot be
