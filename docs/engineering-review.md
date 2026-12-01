@@ -1,6 +1,6 @@
 # OpenPitStop: engineering assessment and product direction
 
-Reviewed **2026-12-01** against the 1.12.1 patch, following the 1.12.0 review of
+Reviewed **2026-12-01** against the 1.13.0 release, following the 1.12.0 review of
 2026-11-30, the 1.11.0 review of 2026-11-26, and the 1.10.0 review of 2026-09-25
 kept below. This is a code review and primary-source
 capability comparison, not a head-to-head detection benchmark. No production application
@@ -19,7 +19,7 @@ not testable promises. Detection coverage, execution boundaries and evidence fre
 where the project should earn trust. More command names or stronger adjectives will not
 substitute for those guarantees.
 
-## What 1.12.1 changes
+## What 1.13.0 changes
 
 The release makes the complete claim testable and closes adoption gaps named in the
 2026-11-30 reality check. It does not make the analyzer semantically complete.
