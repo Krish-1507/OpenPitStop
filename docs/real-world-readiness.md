@@ -1,6 +1,6 @@
 # Real-world readiness
 
-Status: OpenPitStop **1.12.0**. This page is deliberately less flattering than the
+Status: OpenPitStop **1.12.1**. This page is deliberately less flattering than the
 README quickstart. It records what has been tested, what has not, and how to decide
 whether a result applies to your repository.
 
