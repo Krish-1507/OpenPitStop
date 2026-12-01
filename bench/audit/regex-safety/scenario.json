@@ -6,6 +6,10 @@
     {
       "rule": "regex-backtracking",
       "file": "src/unsafe.ts"
+    },
+    {
+      "rule": "no-tests",
+      "file": "src/safe.ts"
     }
   ],
   "negative": [
@@ -19,8 +23,8 @@
     }
   ],
   "score": {
-    "min": 80,
-    "max": 100
+    "min": 50,
+    "max": 50
   },
-  "notes": "Escaped dynamic patterns are intentionally not reported; a literal safe pattern must stay clean."
+  "notes": "Escaped dynamic patterns are intentionally not reported; a literal safe pattern must stay clean. The fixture has no tests, so the repository-level no-tests finding is also expected. A confirmed no-tests finding caps the overall score at 50."
 }

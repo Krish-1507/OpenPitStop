@@ -349,7 +349,7 @@ function sectionScore(score: EngineeringScore, wholeRepository: boolean): string
   );
   if (score.cap) {
     lines.push("");
-    lines.push("**Severity cap:** " + score.cap.reason);
+    lines.push("**Score cap:** " + score.cap.reason);
   }
   lines.push("");
   lines.push(

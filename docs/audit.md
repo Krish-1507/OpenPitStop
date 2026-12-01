@@ -72,7 +72,7 @@ The categories and their weights are fixed so two runs can be compared:
 | Code quality and readability | 10 | hardcoded absolute paths, repeated magic numbers, machine-specific values |
 | Type safety | 10 | explicit `any`, type-check bypasses, repeated non-null assertions, loose equality |
 | Security practices | 8 | regex backtracking, dynamic regex construction, and the existing static security analyzer |
-| Testing and verification | 6 | tests without assertions, skipped/todo tests, structural test inventory |
+| Testing and verification | 6 | no test suite, tests without assertions, skipped/todo tests, structural test inventory |
 
 ### Rule catalogue
 
@@ -100,6 +100,7 @@ The categories and their weights are fixed so two runs can be compared:
 | `type-check-bypass` | type-safety | confirmed `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` |
 | `non-null-assertions` | type-safety | confirmed repeated `!` assertions |
 | `loose-equality` | type-safety | confirmed non-null `==` / `!=` |
+| `no-tests` | testing | confirmed: source files exist but no test declarations or test-like files were indexed |
 | `test-without-assertion` | testing | potential: no known assertion in the test callback |
 | `skipped-tests` | testing | confirmed `skip` / `todo` test declaration |
 | `import-cycle` | architecture | confirmed cycle in the resolved import graph |
@@ -152,14 +153,19 @@ overall = sum(category_score x weight for measured categories) / measured_weight
 | Confidence factor | high 1.0, medium 0.85, low 0.65 |
 | Diminishing decay | 1.0, 0.75, 0.55, 0.4, 0.3, 0.25, 0.2, then 0.2 |
 | Severity cap | confirmed critical caps overall at 79; confirmed high caps it at 89 |
+| No-tests cap | a confirmed `no-tests` finding caps overall at 50 |
 | Grades | 95+ excellent, 80+ strong, 70+ fair, 60+ weak, below 60 critical |
 
 Categories with no measured signal (for example security in quick mode) are excluded and
 the remaining weights are re-normalised, so a shallow mode is not punished for what it
 never attempted. A confirmed severe finding still caps the overall score: category averages
-must not hide a critical defect.
+must not hide a critical defect. A repository with no test declarations and no test-like file
+gets a confirmed repository-level `no-tests` finding, so the testing score is traceable like
+every other deduction; a clean 100 means a suite was actually found. While that finding is
+active the overall score is capped at 50, because a structurally tidy repository without a
+regression signal has not demonstrated quality.
 
-Score transparency has three properties:
+Score transparency has four properties:
 
 1. `score.deductions` lists every applied point with its finding id, rule, raw points and
    post-decay points. The sum of a category's points equals its deduction total.

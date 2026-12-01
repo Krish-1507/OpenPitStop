@@ -291,8 +291,16 @@ non-zero exit for CI. [Benchmark methodology and current numbers](docs/benchmark
 reliability and developer-experience checks. Findings include locations and fix guidance;
 related findings are grouped. Optional missing tools are reported as skipped.
 
-The **0–100 score** summarizes the categories that ran. It is not a probability of
-correctness or security: always read the coverage and skipped categories alongside it.
+The **0–100 score** summarizes the categories that ran, with an explicit cap when a required
+signal is missing. It is not a probability of correctness or security: always read the coverage
+and skipped categories alongside it.
+Verification is one of those categories: a failed typecheck, lint or build layer lowers the score.
+A skipped layer is omitted from the average rather than counted as a pass, and missing tests,
+security or a dependency graph cap the headline with the reason printed beside it — including
+an older persisted record that omits the graph field entirely. The separate **Structural audit**
+score is a code-quality audit; runtime verification is reported separately. A repository with
+source files but no tests gets a confirmed `no-tests` audit finding instead of a perfect
+testing score.
 
 ### Test pyramid and failure diagnosis
 

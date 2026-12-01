@@ -94,10 +94,12 @@ export async function analyzeSecurity(repo: string): Promise<SecurityResult> {
   else issues.push(...semgrep.issues);
 
   // Deduplicate across the static, advanced and infrastructure passes. A
-  // line-level finding should appear once even when two engines agree.
+  // line-level finding should appear once even when two engines agree. A
+  // repository-level finding (npm audit has no file or line) must keep its
+  // identity in the description; otherwise every advisory collapses to one.
   const seen = new Set<string>();
   const deduped = issues.filter((issue) => {
-    const key = `${issue.category ?? issue.type}|${issue.file ?? ""}|${issue.line ?? ""}`;
+    const key = securityDedupeKey(issue);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -324,7 +326,20 @@ function parseOsvScanner(stdout: string): ScanIssue[] {
   return issues;
 }
 
-function parseNpmAudit(stdout: string): ScanIssue[] {
+/**
+ * Stable key for cross-engine deduplication. Keep the category, and anchor
+ * repository-level findings to their normalized description. File findings
+ * stay anchored to file + line so two different secrets on one line do not
+ * multiply, while twenty-four npm advisories remain twenty-four findings.
+ */
+export function securityDedupeKey(issue: ScanIssue): string {
+  const category = issue.category ?? issue.type;
+  if (issue.file) return `${category}|${issue.file}|${issue.line ?? ""}`;
+  const description = (issue.description ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  return `${category}|repo|${description}`;
+}
+
+export function parseNpmAudit(stdout: string): ScanIssue[] {
   const issues: ScanIssue[] = [];
   let json: any;
   try {
@@ -334,20 +349,34 @@ function parseNpmAudit(stdout: string): ScanIssue[] {
   }
   const vuls = json?.vulnerabilities ?? {};
   for (const [name, v] of Object.entries<any>(vuls)) {
-    let desc = name;
-    const via = v?.via;
-    if (Array.isArray(via)) {
-      const firstObj = via.find((x: any) => typeof x === "object" && x.title);
-      if (firstObj?.title) desc = `${name}: ${firstObj.title}`;
-      else if (typeof via[0] === "string") desc = `${name} (via ${via[0]})`;
+    const via = Array.isArray(v?.via) ? v.via : [];
+    // npm reports one vulnerabilities entry per package, but that package can
+    // be affected by several advisories. Keeping only the first title silently
+    // hid the rest. Emit one finding per advisory, and fall back to the
+    // package/chain entry only when npm itself did not supply a title.
+    const advisories = via.filter((entry: any) => typeof entry === "object" && entry?.title);
+    const descriptions: string[] = advisories.length > 0
+      ? advisories.map((entry: any) => {
+          const title = String(entry.title).trim();
+          return title.startsWith(`${name}:`) ? title : `${name}: ${title}`;
+        })
+      : [typeof via[0] === "string" ? `${name} (via ${via[0]})` : name];
+    const range = typeof v?.range === "string" && v.range.length > 0 ? ` [${v.range}]` : "";
+    const fix =
+      v?.fixAvailable === true
+        ? " — fix available"
+        : v?.fixAvailable && typeof v.fixAvailable === "object"
+          ? ` — fix available in ${v.fixAvailable.name ?? "a dependency"}`
+          : "";
+    for (const desc of descriptions) {
+      issues.push({
+        type: "dependency",
+        severity: v?.severity ?? "unknown",
+        description: `${desc}${range}${fix}`,
+        sourceTool: "npm-audit",
+        confidence: "indicated",
+      });
     }
-    issues.push({
-      type: "dependency",
-      severity: v?.severity ?? "unknown",
-      description: desc,
-      sourceTool: "npm-audit",
-      confidence: "indicated",
-    });
   }
   return issues;
 }

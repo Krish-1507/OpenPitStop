@@ -98,7 +98,7 @@ test("CI gate is opt-in, checks severities, failed checks and minimum score", ()
 
   const score = evaluateScanGate(result, { minScore: 80 });
   assert.equal(score.passed, false);
-  assert.match(score.reasons.join("\n"), /Engineering Quality Score is 72/);
+  assert.match(score.reasons.join("\n"), /structural audit score is 72/);
 
   const clean = emptyScan({ audit: { ...audit, findings: [] }, checks: [] });
   assert.equal(evaluateScanGate(clean, { failOn: "low" }).passed, true);
@@ -227,7 +227,7 @@ test("complete scan never scores an empty repository as clean", async () => {
     assert.equal(result.checks?.find((check) => check.id === "language")?.status, "skipped");
     const markdown = renderScanMarkdown(result);
     assert.match(markdown, /Scan result: \*\*not scored\*\*/);
-    assert.match(markdown, /Engineering Quality Score: \*\*not scored\*\*/);
+    assert.match(markdown, /Structural audit score: \*\*not scored\*\*/);
   } finally {
     try { fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
     catch { /* Windows can retain a handle; the OS temp sweep cleans it. */ }
@@ -248,7 +248,7 @@ test("complete scan adds the deep audit, checks and Markdown report", async () =
     const markdown = renderScanMarkdown(result);
     assert.match(markdown, /# Pitstop scan report/);
     assert.match(markdown, /## Checks/);
-    assert.match(markdown, /Engineering Quality Score/);
+    assert.match(markdown, /Structural audit score/);
     assert.match(markdown, /Audit findings/);
   } finally {
     try { fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }

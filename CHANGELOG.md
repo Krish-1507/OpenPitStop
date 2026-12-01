@@ -2,6 +2,64 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- The static JSX accessibility pass now uses Babel's JSX AST instead of a
+  hand-written tag scanner. Comments, string literals and template literals
+  cannot be mistaken for markup; `{t("common.save")}` and other non-empty
+  expressions are treated as an unknown-but-present name; wrapping labels and
+  `htmlFor`/`id` pairs count; a plain click-to-close backdrop is not a
+  control; and a keyboard handler without a role now says the role is missing
+  rather than claiming the control is not keyboard-accessible. The AST is
+  linear: an 8k-element / 245 KB component scans in well under a second
+  instead of taking 8.8 seconds.
+- A skipped category no longer vanishes from the headline. Tests and security
+  are required signals: missing tests cap the OpenPitStop Score at 59, missing
+  security at 69, and both at 49; a skipped dependency graph caps it at 79, and
+  an older or incomplete persisted record that omits the graph field is treated
+  the same way rather than scoring as a clean pass. The cap and its reasons are
+  printed next to the score, and `REPO FULLY FIXED` is withheld until every
+  required signal is measured.
+- A confirmed `no-tests` audit finding now caps the structural audit score at
+  50, so a repository with zero tests cannot receive a near-perfect overall
+  grade. The audit headline is labelled "Structural audit" so it cannot be
+  mistaken for the separate OpenPitStop Score.
+- Repository-level dependency findings are no longer collapsed into one, and
+  npm audit results keep one finding per advisory instead of only the first
+  title for each vulnerable package. A real portfolio scan expands 24
+  vulnerable package entries to 62 advisory findings (3 low, 7 moderate,
+  50 high, 2 critical); when npm reports only a dependency chain, the
+  package-level entry is still kept.
+- Windows compiler and ESLint paths keep their backslashes, drive letter, line
+  and column, including drive paths with spaces such as
+  `D:\KrishJ Web Portfolio\project\src\App.tsx(12,5)`. Regression tests cover
+  the spaced path, `C:\repo\src\a.ts:4:7`, and an ESLint-style path with the
+  location on the following line.
+- Web bundle size measures JavaScript and CSS only. The total build output is
+  reported separately, so a 3.4 MB `dist/` containing PDFs no longer appears
+  as a 3.4 MB JavaScript bundle.
+- TypeScript and ESLint diagnoses name the real failure: `TS6133` is an
+  unused declaration, not a signature mismatch; built-in rules such as
+  `prefer-const` are captured alongside scoped plugin rules, and compiler
+  locations keep their line and column.
+- The top-line OpenPitStop Score now includes a 15-point verification
+  category. Failed typecheck, lint or build layers lower the score, a skipped layer is
+  excluded rather than counted as a pass, and the box and Markdown report say
+  which layer failed.
+- A repository with no test declarations and no test-like files gets a
+  confirmed `no-tests` audit finding, anchored to an indexed source file and
+  scored through the normal deduction path. Testing can no longer score 100
+  with zero tests, and the overall audit score is capped as above.
+
+### Added
+
+- Regression tests for the JSX scanner (comments, strings, labels, backdrops,
+  keyboard/role wording and an 8k-element performance guard), Windows paths,
+  per-advisory npm findings, bundle accounting, compiler/lint diagnosis,
+  verification scoring, coverage caps, and the zero-test audit case.
+
 ## [1.12.0] - 2026-11-30
 
 ### Added

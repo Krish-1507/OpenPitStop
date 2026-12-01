@@ -6,6 +6,10 @@
     {
       "rule": "import-cycle",
       "file": "src/a.ts"
+    },
+    {
+      "rule": "no-tests",
+      "file": "src/a.ts"
     }
   ],
   "negative": [
@@ -15,8 +19,8 @@
     }
   ],
   "score": {
-    "min": 85,
-    "max": 100
+    "min": 50,
+    "max": 50
   },
-  "notes": "Cycle detection is graph-based; the report should name every member of the cycle."
+  "notes": "Cycle detection is graph-based; the report should name every member of the cycle. The fixture has no tests, so the repository-level no-tests finding is also expected. A confirmed no-tests finding caps the overall score at 50."
 }

@@ -2,7 +2,12 @@
   "name": "unsupported-language",
   "description": "A Go file is lexically indexed but has no AST or call graph. The audit must disclose the semantic limit, not invent findings.",
   "mode": "deep",
-  "positive": [],
+  "positive": [
+    {
+      "rule": "no-tests",
+      "file": "src/clean.ts"
+    }
+  ],
   "negative": [
     {
       "rule": "empty-catch",
@@ -18,15 +23,15 @@
     }
   ],
   "score": {
-    "min": 99,
-    "max": 100
+    "min": 50,
+    "max": 50
   },
-  "maxFindings": 0,
+  "maxFindings": 1,
   "disclose": [
     {
       "language": "Go",
       "semantic": "lexical"
     }
   ],
-  "notes": "Non-JS/Python languages appear in coverage with lexical (not AST/call-graph) semantics and no invented findings."
+  "notes": "Non-JS/Python languages appear in coverage with lexical (not AST/call-graph) semantics and no invented Go findings. The fixture has no tests, so the repository-level no-tests finding is also expected. A confirmed no-tests finding caps the overall score at 50."
 }
