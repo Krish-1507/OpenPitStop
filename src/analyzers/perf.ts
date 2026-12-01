@@ -4,6 +4,47 @@ import { commandExists, detectLanguage, dirSize, safeExecAsync } from "./util.js
 import { discoverBuildSystems, genericBuildCommand } from "../projectShape.js";
 import type { PerfResult } from "./types.js";
 
+const WEB_ASSET = /\.(?:js|mjs|cjs|css)$/i;
+
+/**
+ * Measure a web build without pretending every byte in `dist/` is JavaScript.
+ * Bundles are .js/.mjs/.cjs/.css; images, fonts, PDFs and source maps are in
+ * `outputBytes` only. Source maps are excluded from the bundle on purpose:
+ * they are debugging artifacts, not bytes the browser executes.
+ */
+export function measureWebBundle(dir: string): { bundleBytes: number; outputBytes: number } {
+  let bundleBytes = 0;
+  let outputBytes = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      let size = 0;
+      try {
+        size = fs.statSync(full).size;
+      } catch {
+        continue;
+      }
+      outputBytes += size;
+      if (WEB_ASSET.test(entry.name)) bundleBytes += size;
+    }
+  }
+  return { bundleBytes, outputBytes };
+}
+
 export async function analyzePerf(repo: string): Promise<PerfResult> {
   const lang = detectLanguage(repo);
   if (lang === "js") return jsPerf(repo);
@@ -75,12 +116,22 @@ async function nativePerf(
   const buildTimeMs = Math.round(performance.now() - start);
 
   let bundleSizeBytes: number | undefined;
+  let buildOutputSizeBytes: number | undefined;
   if (sizeDir) {
     const outAbs = path.resolve(repo, sizeDir);
-    if (fs.existsSync(outAbs)) bundleSizeBytes = dirSize(outAbs);
+    if (fs.existsSync(outAbs)) {
+      buildOutputSizeBytes = dirSize(outAbs);
+      bundleSizeBytes = buildOutputSizeBytes;
+    }
   }
 
-  return { status: "ok", buildTimeMs, bundleSizeBytes };
+  return {
+    status: "ok",
+    buildTimeMs,
+    bundleSizeBytes,
+    buildOutputSizeBytes,
+    bundleKind: bundleSizeBytes === undefined ? undefined : "build-output",
+  };
 }
 
 async function jsPerf(repo: string): Promise<PerfResult> {
@@ -130,7 +181,21 @@ async function jsPerf(repo: string): Promise<PerfResult> {
   }
   const outAbs = path.resolve(repo, outDir);
   let bundleSizeBytes: number | undefined;
-  if (fs.existsSync(outAbs)) bundleSizeBytes = dirSize(outAbs);
+  let buildOutputSizeBytes: number | undefined;
+  let bundleKind: "js-css" | "build-output" | undefined;
+  if (fs.existsSync(outAbs)) {
+    const measured = measureWebBundle(outAbs);
+    buildOutputSizeBytes = measured.outputBytes;
+    if (measured.bundleBytes > 0) {
+      bundleSizeBytes = measured.bundleBytes;
+      bundleKind = "js-css";
+    } else if (measured.outputBytes > 0) {
+      // A static/HTML-only build has no JS/CSS bundle. Fall back to the
+      // output directory and label it honestly rather than reporting "0 B".
+      bundleSizeBytes = measured.outputBytes;
+      bundleKind = "build-output";
+    }
+  }
 
-  return { status: "ok", buildTimeMs, bundleSizeBytes };
+  return { status: "ok", buildTimeMs, bundleSizeBytes, buildOutputSizeBytes, bundleKind };
 }

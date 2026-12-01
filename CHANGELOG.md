@@ -2,6 +2,41 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- The static JSX accessibility pass is now a structural scanner: it balances
+  quotes, braces, arrow functions and comparisons instead of ending a tag at
+  the first `>`. Seven false "missing label" findings on a real Vite/React
+  portfolio disappeared, while genuinely unlabelled controls and click
+  targets still fail. Click-to-close backdrops, `aria-hidden` layers and
+  dialog `stopPropagation` wrappers are no longer reported as controls.
+- Repository-level dependency findings are no longer collapsed into one.
+  The npm audit's 24 advisories (2 low, 6 moderate, 16 high) now survive
+  deduplication instead of surfacing as a single `@babel/core` finding.
+- Web bundle size measures JavaScript and CSS only. The total build output is
+  reported separately, so a 3.4 MB `dist/` containing PDFs no longer appears
+  as a 3.4 MB JavaScript bundle.
+- TypeScript and ESLint diagnoses name the real failure: `TS6133` is an
+  unused declaration, not a signature mismatch; built-in rules such as
+  `prefer-const` are captured alongside scoped plugin rules, and compiler
+  locations keep their line and column.
+- The top-line OpenPitStop Score now includes a 15-point verification
+  category. Failed typecheck, lint or build layers lower the score, a skipped layer is
+  excluded rather than counted as a pass, and the box and Markdown report say
+  which layer failed.
+- A repository with no test declarations and no test-like files gets a
+  confirmed `no-tests` audit finding, anchored to an indexed source file and
+  scored through the normal deduction path. Testing can no longer score 100
+  with zero tests.
+
+### Added
+
+- Regression tests for the JSX scanner, dependency deduplication, bundle
+  accounting, compiler/lint diagnosis, verification scoring and the
+  zero-test audit case.
+
 ## [1.12.0] - 2026-11-30
 
 ### Added

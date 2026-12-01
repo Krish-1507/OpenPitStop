@@ -106,6 +106,28 @@ export function scoreCategories(r: ScanResult): CategoryScore[] {
     cats.push({ key: "tests", label: "Tests", weight: 20, score: s, status: "ok" });
   }
 
+  const v = r.verification;
+  if (v) {
+    const layers = v.layers.filter(
+      (layer) => layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build",
+    );
+    const ran = layers.filter((layer) => layer.status !== "SKIPPED");
+    if (ran.length > 0) {
+      const failed = ran.filter((layer) => layer.status === "FAIL");
+      const score = clamp(100 - failed.length * 35);
+      cats.push({
+        key: "verification",
+        label: "Verification",
+        weight: 15,
+        score,
+        status: "ok",
+        note: failed.length === 0
+          ? `${ran.length} configured check(s) passed`
+          : `${failed.map((layer) => layer.kind).join(", ")} failed${failed[0]?.diagnosis?.summary ? `: ${failed[0].diagnosis.summary}` : ""}`,
+      });
+    }
+  }
+
   const dg = r.dependencyGraph;
   if (dg.status === "ok") {
     cats.push({

@@ -146,8 +146,55 @@ export function analyzeRules(ctx: RuleContext): AuditFinding[] {
   runRegexRules(ctx, push);
   runHardcoding(ctx, push);
   runSecurity(ctx, push);
+  runMissingTests(ctx, push);
 
   return ctx.categories ? findings.filter((finding) => ctx.categories?.includes(finding.category)) : findings;
+}
+
+/**
+ * A repository with no test files is not a testing 100/100. This is a
+ * repository-level fact, not a per-file parse artifact: it only fires when the
+ * index has source files, no test declarations, and no file that looks like a
+ * test. A test file the parser could not understand is left alone because the
+ * audit cannot honestly claim there are no tests.
+ */
+function runMissingTests(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+  if (ctx.index.files.length === 0 || ctx.index.tests.length > 0) return;
+  if (ctx.index.files.some((file) => isTestFile(file.file))) return;
+  const anchor = ctx.index.files.find((file) => file.js || file.python) ?? ctx.index.files[0];
+  if (!anchor) return;
+  push({
+    rule: "no-tests",
+    category: "testing",
+    subcategory: "missing-test-suite",
+    title: "No automated tests detected",
+    explanation:
+      "The repository index found source files but no test declarations and no test-like files. A change to this code has no automated behavioral check.",
+    file: anchor.file,
+    line: 1,
+    endLine: 1,
+    severity: "medium",
+    confidence: "high",
+    confirmation: "confirmed",
+    impact: "Regressions can ship unnoticed; reviewers must verify behavior manually.",
+    why: `${ctx.index.files.length} source/test file(s) were indexed, but no test declarations or test files were found.`,
+    evidence: [
+      {
+        source: "index",
+        detail: `${ctx.index.files.length} indexed file(s), 0 test declarations, 0 test-like files`,
+      },
+    ],
+    suggestion: {
+      summary: "Add a small automated test around the highest-risk behavior.",
+      change:
+        "Introduce a test runner and at least one characterization or smoke test for the main entry point, then wire it into CI.",
+      tradeoffs:
+        "A suite adds setup and CI time; start with one critical path rather than chasing coverage.",
+      effort: "small",
+      autoFixable: false,
+    },
+    tags: ["testing", "coverage"],
+  });
 }
 
 /**
@@ -275,6 +322,7 @@ function capPerRule(findings: AuditFinding[]): {
     "hardcoded-url": 20,
     "long-line": 30,
     "security-static": 80,
+    "no-tests": 1,
   };
   const totals = new Map<string, number>();
   for (const finding of findings) totals.set(finding.rule, (totals.get(finding.rule) ?? 0) + 1);

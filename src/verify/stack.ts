@@ -77,16 +77,52 @@ export function diagnoseFailure(kind: StackLayerKind, output: string, timedOut: 
   if (timedOut) return { category: "timeout", summary: "the layer exceeded its time budget — possibly a hang or an interactive prompt", locations: [] };
   const text = `${output}`;
   const locations: string[] = [];
-  const locRe = /([A-Za-z0-9_./\\-]+\.(?:ts|tsx|js|jsx|mjs|cjs))(?::(\d+)(?::(\d+))?)?|\((\d+),(\d+)\)/g;
+  const locRe = /((?:[A-Za-z]:)?[A-Za-z0-9_./\\-]+\.(?:tsx|ts|jsx|js|mjs|cjs))(?::(\d+)(?::(\d+))?|\((\d+),(\d+)\))?/g;
   let m: RegExpExecArray | null;
   while ((m = locRe.exec(text)) && locations.length < 10) {
-    const loc = m[2] ? `${m[1]}:${m[2]}${m[3] ? ":" + m[3] : ""}` : m[1];
+    const line = m[2] ?? m[4];
+    const column = m[3] ?? m[5];
+    const loc = line ? `${m[1]}:${line}${column ? ":" + column : ""}` : m[1];
     if (loc && !locations.includes(loc)) locations.push(loc);
   }
 
   if (/\berror\s+TS\d+/.test(text)) {
-    const codes = [...text.matchAll(/error\s+(TS\d+)/g)].map((x) => x[1]).slice(0, 5);
-    return { category: "type-error", summary: `type check failed (${[...new Set(codes)].join(", ")}) — a type signature does not match its usage`, locations };
+    const codes = [...new Set([...text.matchAll(/error\s+(TS\d+)/g)].map((x) => x[1]))].slice(0, 5);
+    const code = codes[0] ?? "TS";
+    const labels: Record<string, string> = {
+      TS6133: "unused declaration",
+      TS6196: "unused declaration",
+      TS6192: "unused import",
+      TS2304: "missing name",
+      TS2307: "missing module",
+      TS2552: "missing name",
+      TS2345: "argument type mismatch",
+      TS2322: "assignment type mismatch",
+      TS2416: "type mismatch",
+      TS2739: "missing properties",
+      TS2741: "missing required property",
+      TS2769: "no matching overload",
+      TS2339: "property does not exist on the type",
+      TS2554: "wrong number of arguments",
+      TS7006: "implicit any parameter",
+      TS7031: "implicit any binding",
+      TS18048: "possibly undefined value",
+      TS2532: "possibly undefined object",
+      TS2531: "possibly null object",
+      TS7016: "missing type declaration",
+      TS7017: "missing type declaration",
+    };
+    const label = labels[code] ?? "type error";
+    // Keep the compiler's own first message so the user can act on the symbol,
+    // not on a generic sentence that may describe the wrong failure.
+    const first = text.split(/\r?\n/).find((line) => /\berror\s+TS\d+/.test(line)) ?? "";
+    const detail = first.replace(/^.*?\berror\s+TS\d+:\s*/, "").trim().slice(0, 180);
+    const codeList = codes.join(", ");
+    return {
+      category: "type-error",
+      summary: `${label} (${codeList})${detail ? `: ${detail}` : ""}`,
+      locations,
+    };
   }
   if (/Cannot find module|MODULE_NOT_FOUND|Cannot find package/.test(text)) {
     const mod = text.match(/Cannot find (?:module|package)\s+'?([^'":\n]+?)'?\s*./)?.[1];
@@ -96,11 +132,23 @@ export function diagnoseFailure(kind: StackLayerKind, output: string, timedOut: 
     return { category: "syntax-error", summary: "syntax error — the file does not parse", locations };
   }
   if (kind === "lint") {
-    const rules = [...text.matchAll(/([a-z@][a-z@/-]+\/[a-z-]+)\s*$/gm)].map((x) => x[1]).slice(0, 5);
+    // ESLint's stylish formatter ends each finding with the rule id. Built-in
+    // rules (prefer-const, no-unused-vars) have no slash; plugin rules have one
+    // or are scoped. Also accept JSON formatter output.
+    const rules: string[] = [];
+    for (const match of text.matchAll(/^\s*\d+:\d+\s+(?:error|warning)\s+.*?\s{2,}([@A-Za-z][\w@/-]*)\s*$/gm)) {
+      rules.push(match[1]);
+    }
+    for (const match of text.matchAll(/"ruleId"\s*:\s*"([^"]+)"/g)) rules.push(match[1]);
+    const unique = [...new Set(rules)].slice(0, 8);
     const problems = text.match(/(\d+)\s+problems?\s*\(/)?.[1];
     return {
-      category: rules.length ? "lint-violation" : "lint-violation",
-      summary: rules.length ? `lint rules violated: ${[...new Set(rules)].join(", ")}` : problems ? `${problems} lint problem(s)` : "lint violations detected",
+      category: "lint-violation",
+      summary: unique.length
+        ? `lint rules violated: ${unique.join(", ")}`
+        : problems
+          ? `${problems} lint problem(s)`
+          : "lint violations detected",
       locations,
     };
   }

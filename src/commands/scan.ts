@@ -81,11 +81,21 @@ export function renderBox(r: ScanResult): string {
   const paint = scorePaint(sc);
   const skippedHint =
     sc.analyzed < sc.total ? chalk.dim(` · ${sc.total - sc.analyzed} skipped · measured categories only`) : "";
+  const failedVerification =
+    r.verification?.layers.filter(
+      (layer) =>
+        (layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build") &&
+        layer.status === "FAIL",
+    ) ?? [];
+  const verificationHint =
+    failedVerification.length > 0
+      ? chalk.red(` · ${failedVerification.map((layer) => layer.kind).join("+")} failed`)
+      : "";
   if (r.audit && r.audit.coverage.sourceFiles === 0) {
     lines.push(`${label("OpenPitStop Score")}: ${chalk.dim("not scored — no auditable source files")}`);
   } else {
     lines.push(
-      `${label("OpenPitStop Score")}: ${paint.bold(`${sc.score}/100 (${sc.grade})`)}${skippedHint}`,
+      `${label("OpenPitStop Score")}: ${paint.bold(`${sc.score}/100 (${sc.grade})`)}${verificationHint}${skippedHint}`,
     );
   }
   lines.push("");
@@ -230,9 +240,14 @@ export function renderBox(r: ScanResult): string {
 
   const p = r.perf;
   if (p.status === "ok") {
-    const kb = p.bundleSizeBytes != null ? (p.bundleSizeBytes / 1024).toFixed(1) : "0";
+    const kb = p.bundleSizeBytes != null ? `${(p.bundleSizeBytes / 1024).toFixed(1)} KB` : "—";
+    const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
+    const output =
+      p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes
+        ? ` · output ${(p.buildOutputSizeBytes / 1024).toFixed(1)} KB`
+        : "";
     lines.push(
-      `${label("Performance")}: ${chalk.green(`build ${p.buildTimeMs}ms`)} — bundle ${kb} KB`,
+      `${label("Performance")}: ${chalk.green(`build ${p.buildTimeMs}ms`)} — ${sizeLabel} ${kb}${output}`,
     );
   } else {
     lines.push(
@@ -508,7 +523,7 @@ function auditCheck(audit: AuditReport): ScanCheck {
     id: "audit",
     label: "Engineering quality audit",
     status,
-    summary: overall + "/100 (" + auditGrade(overall) + ")",
+    summary: overall + "/100 (" + auditGrade(overall) + ") — structural audit",
     detail:
       active.length +
       " active finding(s), " +
@@ -516,7 +531,8 @@ function auditCheck(audit: AuditReport): ScanCheck {
       " confirmed critical/high; confidence " +
       audit.score.confidence +
       " " +
-      audit.score.band,
+      audit.score.band +
+      "; runtime verification is reported separately",
     durationMs: audit.durationMs,
   };
 }
@@ -837,7 +853,25 @@ export function renderScanMarkdown(result: ScanResult): string {
   if (noSource) {
     lines.push("- Scan result: **not scored** — no auditable source files" + checkContext);
   } else {
-    lines.push("- Scan result: **" + legacy.score + "/100 (" + legacy.grade + ")** — measured categories only" + checkContext);
+    const failedVerification =
+      result.verification?.layers
+        .filter(
+          (layer) =>
+            (layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build") &&
+            layer.status === "FAIL",
+        )
+        .map((layer) => layer.kind) ?? [];
+    const verificationNote =
+      failedVerification.length > 0 ? "; verification failed: " + failedVerification.join(", ") : "";
+    lines.push(
+      "- Scan result: **" +
+        legacy.score +
+        "/100 (" +
+        legacy.grade +
+        ")** — measured categories only" +
+        verificationNote +
+        checkContext,
+    );
   }
   if (result.audit) {
     const audit = result.audit;

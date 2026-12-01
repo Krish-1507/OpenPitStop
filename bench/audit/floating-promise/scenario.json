@@ -6,6 +6,10 @@
     {
       "rule": "floating-async-call",
       "file": "src/run.ts"
+    },
+    {
+      "rule": "no-tests",
+      "file": "src/run.ts"
     }
   ],
   "negative": [
@@ -18,5 +22,5 @@
     "min": 85,
     "max": 100
   },
-  "notes": "Only same-file async callees are proven; imported callees are deliberately not guessed."
+  "notes": "Only same-file async callees are proven; imported callees are deliberately not guessed. The fixture has no tests, so the repository-level no-tests finding is also expected."
 }

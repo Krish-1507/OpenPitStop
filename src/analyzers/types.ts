@@ -59,7 +59,12 @@ export interface PerfResult {
   status: "ok" | "skipped" | "error";
   note?: string;
   buildTimeMs?: number;
+  /** JavaScript + CSS bytes for web builds; total build output for native builds. */
   bundleSizeBytes?: number;
+  /** Total bytes in the build output directory, including non-code assets. */
+  buildOutputSizeBytes?: number;
+  /** How to read bundleSizeBytes. */
+  bundleKind?: "js-css" | "build-output";
   /** Captured when the build script fails, to aid diagnosis. */
   stderr?: string;
   /** Stable id for the perf baseline finding (used by `pitstop repro`). */

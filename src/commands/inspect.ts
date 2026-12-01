@@ -303,10 +303,20 @@ export const inspect = new Command("inspect")
     }
 
     if (!dismissed && f.source === "perf" && f.data) {
-      const p = f.data as { buildTimeMs?: number; bundleSizeBytes?: number };
+      const p = f.data as {
+        buildTimeMs?: number;
+        bundleSizeBytes?: number;
+        buildOutputSizeBytes?: number;
+        bundleKind?: "js-css" | "build-output";
+      };
+      const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
+      const output =
+        p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes
+          ? ` · output: ${(p.buildOutputSizeBytes / 1024).toFixed(1)} KB`
+          : "";
       lines.push(
         chalk.bold("Performance baseline:"),
-        `  build: ${p.buildTimeMs != null ? p.buildTimeMs + " ms" : "—"} · bundle: ${p.bundleSizeBytes != null ? (p.bundleSizeBytes / 1024).toFixed(1) + " KB" : "—"}`,
+        `  build: ${p.buildTimeMs != null ? p.buildTimeMs + " ms" : "—"} · ${sizeLabel}: ${p.bundleSizeBytes != null ? (p.bundleSizeBytes / 1024).toFixed(1) + " KB" : "—"}${output}`,
         "",
       );
     }

@@ -293,6 +293,11 @@ related findings are grouped. Optional missing tools are reported as skipped.
 
 The **0–100 score** summarizes the categories that ran. It is not a probability of
 correctness or security: always read the coverage and skipped categories alongside it.
+Verification is one of those categories: a failed typecheck, lint or build layer lowers the score,
+and a skipped layer is omitted rather than counted as a pass. The separate Engineering
+Quality Score is a structural audit; runtime verification is reported separately. A
+repository with source files but no tests gets a confirmed `no-tests` audit finding instead
+of a perfect testing score.
 
 ### Test pyramid and failure diagnosis
 

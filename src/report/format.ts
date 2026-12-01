@@ -11,7 +11,12 @@ import type { HonestyScore } from "../verify/honesty.js";
 
 export interface VerifyMetrics {
   tests: { total: number; passed: number; failed: number; durationMs: number; coverage?: number };
-  perf: { buildTimeMs?: number; bundleSizeBytes?: number };
+  perf: {
+    buildTimeMs?: number;
+    bundleSizeBytes?: number;
+    buildOutputSizeBytes?: number;
+    bundleKind?: "js-css" | "build-output";
+  };
   securityCount: number;
   duplicationCount: number;
 }
@@ -322,7 +327,11 @@ export function buildModel(repo: string): ReportModel {
     lines.push({ label: "Performance", value: NOT_SCANNED, color: "dim" });
   } else {
     const p = latestScan.perf;
-    const parts: string[] = [`build ${ms(p.buildTimeMs)}`, `bundle ${bundleKB(p.bundleSizeBytes)}`];
+    const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
+    const parts: string[] = [`build ${ms(p.buildTimeMs)}`, `${sizeLabel} ${bundleKB(p.bundleSizeBytes)}`];
+    if (p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes) {
+      parts.push(`output ${bundleKB(p.buildOutputSizeBytes)}`);
+    }
     if (latestVerify) {
       const d = latestVerify.deltas;
       if (p.buildTimeMs != null && d.buildTimeMs !== 0) {
@@ -573,7 +582,7 @@ function beforeAfterSection(model: ReportModel): string[] {
     deltaCell(d.buildTimeMs, "ms", false),
   );
   row(
-    "Bundle size",
+    cur.perf.bundleKind === "js-css" ? "JS/CSS bundle" : "Artifact size",
     bundleKB(b.perf.bundleSizeBytes),
     bundleKB(cur.perf.bundleSizeBytes),
     deltaCell(d.bundleSizeBytes, "KB", false),
@@ -885,7 +894,7 @@ export function renderHtml(model: ReportModel): string {
       ${r("Duration", ms(b.tests.durationMs), ms(cur.tests.durationMs), cell(d.durationMs, "ms", false))}
       ${r("Coverage", pct(b.tests.coverage), pct(cur.tests.coverage), cell(d.coverage, "%", true))}
       ${r("Build time", ms(b.perf.buildTimeMs), ms(cur.perf.buildTimeMs), cell(d.buildTimeMs, "ms", false))}
-      ${r("Bundle size", kb(b.perf.bundleSizeBytes), kb(cur.perf.bundleSizeBytes), cell(d.bundleSizeBytes, "KB", false))}
+      ${r(cur.perf.bundleKind === "js-css" ? "JS/CSS bundle" : "Artifact size", kb(b.perf.bundleSizeBytes), kb(cur.perf.bundleSizeBytes), cell(d.bundleSizeBytes, "KB", false))}
       ${r("Security findings", String(b.securityCount), String(cur.securityCount), cell(d.security, "", false))}
       ${r("Duplication clones", String(b.duplicationCount), String(cur.duplicationCount), cell(d.duplication, "", false))}
     </tbody></table>
