@@ -90,7 +90,7 @@ under `.pitstop/`; upload them as an artifact if you need the evidence after the
 |---|---|---|
 | `score` | `60` | Minimum classic-gate score (`0` disables it). Ignored when a scan gate is selected. |
 | `fail-on` | empty | Run the complete scan gate and fail on confirmed findings at `critical`, `high`, `medium`, `low` (or `new` for baseline-only findings). |
-| `min-score` | empty | Run the complete scan gate and require this Engineering Quality Score (0-100). Fails closed when nothing is auditable. |
+| `min-score` | empty | Run the complete scan gate and require this structural audit score (0-100). Fails closed when nothing is auditable. |
 | `reliability-runs` | `2` | Test repetitions for the complete scan gate (1-10). |
 | `version` | `latest` | Pin the CLI, e.g. `1.12.0`, for reproducible gates. |
 

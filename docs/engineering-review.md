@@ -25,7 +25,7 @@ The release makes the complete claim testable and closes adoption gaps named in 
 
 | Area | Shipped | Evidence and limits |
 |---|---|---|
-| Complete scan | `pitstop scan` runs all analyzers, the deep audit and typecheck/lint, then prints one pass/fail/attention matrix and both scores | A skipped check is never passed. Empty repositories are **not scored**, and an unavailable audit becomes a visible errored row. |
+| Complete scan | `pitstop scan` runs all analyzers, the deep audit and typecheck/lint, then prints one pass/fail/attention matrix and both scores | A skipped check is never passed. Empty repositories are **not scored**, an unavailable audit becomes a visible errored row, and missing tests/security/graph cap the headline with the reason printed beside it. |
 | CI gate | `--fail-on <severity>` and `--min-score <n>` exit `1` on a threshold breach or any failed/errored check; the gate is stored in sealed JSON and the Markdown report | Opt-in only. Minimum score fails closed when no source can be audited. Exit `2` remains the ledger integrity abort. |
 | Monorepos | Workspace declarations are read from `package.json`, `pnpm-workspace.yaml`, `lerna.json`, `rush.json` and conventional Nx roots; workspace test scripts run through one recursive command | No dependency installation, no guessing of package scripts. Yarn Classic and Berry use different commands. |
 | Custom builds | Root Make, CMake, Bazel, Maven, Gradle, Cargo, Go, SwiftPM, Flutter, Meson, Just, Task, Mix, Nix, Composer, Bundler and .NET markers are reported; conservative defaults are executable | Configure/install-dependent systems are reported without a guessed command. Nested build files may still be missed. |
