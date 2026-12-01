@@ -253,4 +253,3 @@ test("diagnosis: ESLint Windows paths keep every backslash", () => {
   );
   assert.deepEqual(spaced.locations, [String.raw`D:\KrishJ Web Portfolio\project\src\App.tsx:12:5`]);
 });
-
