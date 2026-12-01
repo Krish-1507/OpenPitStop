@@ -1,6 +1,6 @@
 {
   "name": "openpitstop",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "Repo-aware engineering workflows for coding CLIs: understand, plan, check architecture, test security, and verify changes with local evidence.",
   "license": "MIT",
   "author": "Krish-1507",
