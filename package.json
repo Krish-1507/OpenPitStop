@@ -1,6 +1,6 @@
 {
   "name": "openpitstop",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Repo-aware engineering workflows for coding CLIs: understand, plan, check architecture, test security, and verify changes with local evidence.",
   "license": "MIT",
   "author": "Krish-1507",
@@ -63,7 +63,9 @@
     "test": "node --import tsx --test \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "release:check": "node scripts/release-check.mjs",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "bench:external": "node --import tsx src/cli.ts bench-external bench/external",
+    "bench:external:strict": "node --import tsx src/cli.ts bench-external bench/external --strict"
   },
   "dependencies": {
     "@babel/parser": "^7.25.0",

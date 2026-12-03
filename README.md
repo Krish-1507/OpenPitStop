@@ -152,9 +152,14 @@ maps every score point to a finding, and separates confirmed, potential and unpr
 claims. Both `pitstop audit --fail-on high` and the complete `pitstop scan --fail-on high`
 fail only confirmed active findings at or above that severity; potential/unproven findings
 remain visible in the report but are not treated as proof for a CI gate.
-Seals are unkeyed SHA-256 checksums: tamper-evident, not tamper-proof against someone who
-can rewrite the artifact and recompute the digest. The v2 seal covers nested evidence; v1
-legacy reports stay readable with that limitation stated explicitly.
+Seals are SHA-256 content checksums: tamper-evident, not tamper-proof against someone who
+can rewrite the artifact and recompute the digest. Set `PITSTOP_EVIDENCE_KEY` (or
+`PITSTOP_EVIDENCE_KEY_FILE`) and every seal also carries an Ed25519 signature over its digest
+metadata; a verifier that pins only `PITSTOP_EVIDENCE_PUBLIC_KEY` can distinguish a document
+OpenPitStop wrote from one that was re-digested. `pitstop evidence-keygen` creates the pair,
+and `pitstop gate --require-signature` fails when a signature is absent or unverifiable.
+The v2 seal covers nested evidence; v1 legacy reports stay readable with that limitation
+stated explicitly.
 [Audit guide](docs/audit.md).
 
 ### See language support and attack surface
@@ -247,7 +252,7 @@ flowchart LR
 | Did it meet the requirement? | An acceptance contract with command, HTTP and file criteria |
 | Did it break existing behavior? | Check-level baseline/candidate comparison and optional repeated runs |
 | Why trust the verdict? | Inspectable artifacts, content digests, evidence references and explicit missing checks |
-| How do I know the detector still works? | A reproducible benchmark: vulnerable/fixed pairs, benign near-misses, documented misses, precision and recall with their denominators, and stacks the check does not read (`pitstop bench`) |
+| How do I know the detector still works? | Two reproducible benchmarks: self-authored vulnerable/fixed fixtures with documented misses and denominators (`pitstop bench`), plus pinned third-party repositories with human-adjudicated labels and measured precision/recall (`pitstop bench-external`) |
 
 Repo awareness is structural analysis and declared rules. Semantic design judgment still
 belongs to the developer and host agent. A plan or gate checks behavior within its scope;
@@ -283,7 +288,18 @@ positive and a stack the rules do not read. It publishes the counts it can defen
 findings, detected, missed, precision and recall with their denominators, pairs that
 discriminate, and skipped coverage — plus the limits that keep the numbers in context.
 `--json` is the machine-readable report; `--strict` turns an unmet expectation into a
-non-zero exit for CI. [Benchmark methodology and current numbers](docs/benchmark.md).
+non-zero exit for CI.
+
+`bench-external` is the independent half: it clones pinned commits of repositories written
+by other people, analyzes the declared files, and compares the result with labels a human
+adjudicated by reading the same source. A label matches only a finding category inside its
+line window; any other scoped finding counts as a false positive. The corpus is small and
+stated as such, so its precision and recall are a case study, not a claim about arbitrary
+repositories. `--offline` reuses only verified caches, and a checkout that differs from the
+pin is a hard error rather than silently scanning the wrong tree. `--no-taint` re-runs the
+same corpus with the interprocedural dataflow pass switched off, so the report shows what
+that pass adds rather than asking you to take it on faith.
+[Benchmark methodology and current numbers](docs/benchmark.md).
 
 ### Scan and score
 
@@ -500,11 +516,11 @@ extension integration. [Installer targets](src/installer/targets.ts).
 |---|---|
 | Start and navigate | bare `pitstop`, `check`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
 | Understand, map and plan | `understand`, `languages`, `map`, `impact`, `plan`, `architecture-check`, `memory` |
-| Measure and diagnose | `scan`, `check`, `audit`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench` |
+| Measure and diagnose | `scan`, `check`, `audit`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench`, `bench-external` |
 | Triage findings | `inspect`, `suppress` |
 | Fix and inspect | `inspect`, `repro`, `drive`, `fix` |
 | Security | `pen`, `pen --static`, `pen --fix`, `scan --ledger` |
-| Verify | `verify`, `flow`, `gate`, `integrity`, `baseline-verify`, `state-verify`, `verifier-check`, `holdout-verify`, `acceptance-verify`, `regression-check` |
+| Verify | `verify`, `flow`, `gate`, `integrity`, `baseline-verify`, `state-verify`, `verifier-check`, `holdout-verify`, `acceptance-verify`, `regression-check`, `evidence-keygen` |
 | Explain and share | `explain`, `honesty`, `report`, `share`, `trends`, `digest`, `budget` |
 | Integrate | `install`, `prompt`, `watch`, `ci`, `mcp` |
 
@@ -523,11 +539,11 @@ demo, not adoption evidence. The honest answers matter more than the tagline:
 
 | Question | Honest answer today |
 |---|---|
-| Does it understand my repository? | It maps structural facts: languages, imports, dependency graph, tests, routes, architecture rules and risk areas. JS/TS always has parser-backed paths; Python has them when a local interpreter is available, with lexical fallback otherwise. Other languages get lexical audit coverage marked `semantic: lexical`; `pitstop languages` can add optional tree-sitter parsing when a grammar is installed, but there is no general call graph or claim of semantic parity. |
+| Does it understand my repository? | It maps structural facts: languages, imports, dependency graph, tests, routes, architecture rules and risk areas. JS/TS always has parser-backed paths; Python has them when a local interpreter is available, with lexical fallback otherwise. Import graphs cover JS/TS, Python, Go module imports and Rust module paths. Other languages get lexical audit coverage marked `semantic: lexical`; `pitstop languages` can add optional tree-sitter parsing when a grammar is installed, but there is no general call graph or claim of semantic parity. |
 | Can it find vulnerabilities? | It finds common, pattern-visible classes and can run opt-in scripted probes. It does not synthesize novel business-logic exploits or reason like a context-aware human pentester. False positives and missed context-heavy bugs are expected. |
 | Will it work in my monorepo? | Declared npm, pnpm, Yarn and Bun workspaces are discovered, and workspace test scripts can run through one recursive command. Root build markers (Make, CMake, Bazel, Maven, Gradle, Cargo, Go, Swift, .NET, Just, Task, Mix and others) are reported. Configure/install steps are never guessed; nested build files may be missed. |
 | Is it a drop-in replacement for my current tools? | No. If you already run a mature CI, SAST, architecture linter or security program, keep it. OpenPitStop is an optional local workflow and evidence layer, not a substitute for those controls. |
-| Is it proven at scale? | No. The test suite, curated fixtures and public benchmark are useful engineering checks, but they are not an independent field study of large third-party repositories. Treat first results as hypotheses to verify. |
+| Is it proven at scale? | No. The test suite, self-authored fixtures and the pinned external corpus are useful engineering checks, but three labels in one third-party repository are a case study, not an independent field study of large repositories. Treat first results as hypotheses to verify. |
 
 Evaluate it on your own code, not on the demo:
 
@@ -556,8 +572,7 @@ remain useful alongside it; the project does not claim universal detection super
 | [Aider](https://aider.chat/docs/repomap.html) | AI coding with repository maps and relevant context | A host editing agent; PitStop adds independently executed checks around its changes. |
 
 Research checked **2026-09-25** against the linked primary sources; the command surface was
-re-verified for **2026-11-30** (1.12.0); the 1.13.0 release has no command-surface
-changes. This is a capability comparison, not a benchmark.
+re-verified for **2026-12-01** (1.14.0). This is a capability comparison, not a benchmark.
 [Detailed audit, research and next milestones](docs/engineering-review.md).
 
 ## Architecture and limits

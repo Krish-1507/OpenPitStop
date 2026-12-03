@@ -49,8 +49,10 @@ import { languages } from "./commands/languages.js";
 import { map } from "./commands/map.js";
 import { impact } from "./commands/impact.js";
 import { bench } from "./commands/bench.js";
+import { benchExternal } from "./commands/benchExternal.js";
 import { mcp } from "./commands/mcp.js";
 import { update } from "./commands/update.js";
+import { evidenceKeygen } from "./commands/evidenceKeygen.js";
 import { rewriteNaturalLanguageArgs } from "./intent.js";
 
 /**
@@ -143,11 +145,13 @@ program.addCommand(languages);
 program.addCommand(map);
 program.addCommand(impact);
 program.addCommand(bench);
+program.addCommand(benchExternal);
 program.addCommand(mcp);
 
 program.addCommand(install);
 program.addCommand(scan);
 program.addCommand(update);
+program.addCommand(evidenceKeygen);
 program.addCommand(verify);
 program.addCommand(memory);
 program.addCommand(report);

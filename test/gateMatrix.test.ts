@@ -33,6 +33,21 @@ test("gate consumes the actual pen confidence fields and refuses aborted live ev
   } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 
+test("--require-signature fails closed when the baseline seal has no verifiable signature", () => {
+const repo = mkRepo();
+try {
+allPassingEvidence(repo);
+const unsigned = evaluateGate(repo, live(), { threshold: 60 });
+assert.equal(unsigned.verdict, "VERIFIED");
+const required = evaluateGate(repo, live(), { threshold: 60, requireSignature: true });
+assert.equal(required.verdict, "FAILED");
+assert.equal(required.exitCode, 1);
+assert.equal(required.layers.find((l) => l.id === "evidence-signature")?.status, "FAIL");
+const invalid = evaluateGate(repo, live({ evidenceSignatureStatus: "invalid", evidenceSignatureReason: "forged" }), { threshold: 60 });
+assert.equal(invalid.verdict, "CHEAT");
+} finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
 test("a failed current pipeline stage overrides an older passing artifact", () => {
   const repo = mkRepo();
   try {

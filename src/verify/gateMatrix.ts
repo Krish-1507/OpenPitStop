@@ -61,6 +61,9 @@ export interface LiveGateInput {
   blocked: boolean;
   integrityVerdict: string;
   evidenceStatus: string;
+  /** `verified` only when the seal's Ed25519 signature checks against the pinned key. */
+  evidenceSignatureStatus?: string;
+  evidenceSignatureReason?: string;
   risk: string;
   currentScore: number;
   currentGrade: string;
@@ -76,6 +79,8 @@ export interface GateMatrixOptions {
   strict?: boolean;
   /** Layer ids that MUST have passing evidence for VERIFIED (e.g. "baseline,acceptance"). */
   require?: string[];
+  /** Demand a verifiable Ed25519 signature on the baseline seal (fails closed). */
+  requireSignature?: boolean;
 }
 
 const LAYER_ORDER = [
@@ -164,7 +169,38 @@ export function evaluateGate(
   const liveMismatch = candidateMismatch(repo, live, currentCandidate);
   if (liveMismatch && !live.missingBaseline) layers.push({ id: "candidate", label: "Candidate identity", status: "UNPROVEN", detail: liveMismatch, reasons: [liveMismatch] });
 
-  // ---- sealed: baseline-aware verification
+  // ---- live: signed evidence (Ed25519 over the sealed digest metadata)
+if (opts.requireSignature) {
+  if (live.evidenceSignatureStatus === "verified") {
+    layers.push({
+      id: "evidence-signature",
+      label: "Evidence signature",
+      status: "PASS",
+      detail: "Ed25519 verified against the pinned key",
+      reasons: [],
+    });
+  } else {
+    layers.push({
+      id: "evidence-signature",
+      label: "Evidence signature",
+      status: "FAIL",
+      detail: live.evidenceSignatureStatus ?? "absent",
+      reasons: [
+        `--require-signature: baseline seal is ${live.evidenceSignatureStatus ?? "absent"}${live.evidenceSignatureReason ? ` — ${live.evidenceSignatureReason}` : ""}`,
+      ],
+    });
+  }
+} else if (live.evidenceSignatureStatus === "invalid") {
+  layers.push({
+    id: "evidence-signature",
+    label: "Evidence signature",
+    status: "CHEAT",
+    detail: "signature present but invalid",
+    reasons: [live.evidenceSignatureReason ?? "the baseline seal's Ed25519 signature did not verify"],
+  });
+}
+
+// ---- sealed: baseline-aware verification
   layers.push(
     sealedLayer(repo, currentCandidate, "baseline", "Baseline", "baseline-verify-", [], (doc) => {
       switch (doc.verdict) {

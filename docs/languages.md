@@ -107,8 +107,20 @@ exposure, authentication coverage, or authorization behavior.
 - No language is `Verified` without a supported reproduction and independent fix
   verification.
 - Structural parsing is not full semantic analysis.
-- Dependency graphs remain JS/TS/Python-only in this build.
-- Cross-file taint and business-logic analysis are not implemented by the parser
+- Dependency graphs cover JavaScript/TypeScript, Python, Go and Rust. Go graphs
+resolve same-module imports by directory and ignore the standard library and
+third-party modules; Rust graphs resolve `mod`, `#[path]`, `use crate::`,
+`use super::` and `use self::`. Other languages have no dependency graph and
+are reported as skipped, never as acyclic.
+- Cross-function taint exists for JavaScript/TypeScript only (1.14.0). It is a
+ bounded AST dataflow pass: request-derived values propagate through local
+ variables, function arguments, return values and inline callbacks, and across
+ direct relative imports and CommonJS `require`s. It uses no TypeScript type
+ checker and makes no type-aware claim. It does not model dynamic dispatch,
+ dependency-injection containers, string-built function names, `eval`, database
+ or framework property resolution, or cross-language boundaries. Its findings
+ are labelled `[indicated]` like every other static finding.
+- Business-logic analysis is not implemented by the parser
   layer.
 - CodeQL, Trivy and Checkov execution is not wired into scans.
 - Parse limits are explicit: 80 source files per language, and skipped files are

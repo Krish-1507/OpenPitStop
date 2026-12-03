@@ -2,6 +2,42 @@
 
 All notable changes to this project are documented here.
 
+## [1.14.0] - 2026-12-03
+
+### Added
+
+- **Interprocedural taint for JavaScript/TypeScript.** A new bounded AST
+  dataflow pass (`src/analyzers/interproceduralTaint.ts`) follows values from
+  request sources (`req`/`request`/`ctx`) through local variables, destructuring,
+  function arguments, return values and inline callbacks, across local helpers,
+  direct relative ESM imports and CommonJS `require`s, until they reach an open
+  redirect, SSRF, command or filesystem sink. It is not type-aware and does not
+  model dynamic dispatch; every finding stays `[indicated]`. On the pinned
+  external corpus it adds the two labels the pattern rules miss (NodeGoat SSRF,
+  Goof open redirect) with no new false positives.
+- **External pinned-repository benchmark** — `pitstop bench-external` (also
+  `npm run bench:external`). Pins third-party vulnerable applications to exact
+  commits, adjudicates labels by reading the source, and reports measured
+  precision and recall with an explicit `--no-taint` ablation. The report
+  records which engines produced the numbers. Corpus v1: NodeGoat and Snyk Goof,
+  6 labels, 6 detected, 0 false positives; the rules alone detect 4 of 6.
+- **Ed25519 evidence signing** — `pitstop evidence-keygen` writes a local
+  key pair; seals are signed over their canonical metadata and
+  `pitstop check-evidence` reports `verified` / `invalid` / `unverifiable` /
+  `absent` against a pinned public key. `pitstop gate --require-signature`
+  fails closed: an invalid signature is `CHEAT` (exit 2), a missing or
+  unverifiable one is `FAILED` (exit 1).
+- **Go and Rust dependency graphs** — module imports for Go and `mod`/`#[path]`/
+  `use crate::`/`super::`/`self::` for Rust, with the same cycle and fan-in
+  reporting as the JS/TS/Python graphs.
+
+### Changed
+
+- `docs/languages.md`, `docs/benchmark.md`, `docs/audit.md` and
+  `bench/external/README.md` state exactly what the dataflow pass covers and what
+  it does not, including that the fixtures in `pitstop bench` exercise the rule
+  stage only.
+
 ## [1.13.0] - 2026-12-01
 
 ### Added

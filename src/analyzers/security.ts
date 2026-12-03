@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { commandExists, detectLanguage, safeExecAsync } from "./util.js";
 import { analyzeSecurityStatic } from "./securityStatic.js";
+import { analyzeInterproceduralTaint } from "./interproceduralTaint.js";
 import { analyzeAdvancedSecurity } from "../security/advanced.js";
 import { analyzeInfrastructure } from "../security/infrastructure.js";
 import { analyzeDependencyHygiene } from "../security/dependencies.js";
@@ -20,6 +21,7 @@ export async function analyzeSecurity(repo: string): Promise<SecurityResult> {
   // authz gaps, money inputs). Its findings are labeled [indicated].
   const issues: ScanIssue[] = [
     ...analyzeSecurityStatic(repo),
+ ...analyzeInterproceduralTaint(repo),
     ...analyzeAdvancedSecurity(repo),
     ...analyzeInfrastructure(repo),
     ...analyzeDependencyHygiene(repo),

@@ -1,6 +1,6 @@
 # Real-world readiness
 
-Status: OpenPitStop **1.13.0**. This page is deliberately less flattering than the
+Status: OpenPitStop **1.14.0**. This page is deliberately less flattering than the
 README quickstart. It records what has been tested, what has not, and how to decide
 whether a result applies to your repository.
 
@@ -23,11 +23,16 @@ evidence that a particular application is secure.
 
 ## What is not established
 
-- **No field study.** There is no published measurement of precision, recall or score
-  calibration across a random sample of large third-party repositories.
+- **No field study.** There is a pinned external corpus (`pitstop bench-external`: two
+ third-party applications, six adjudicated labels, 6/6 detected, no false positive inside
+ the measured scope). Six labels on two JavaScript repositories is a case study, not a
+ random sample, and it says nothing about score calibration on large repositories or
+ about any non-JavaScript stack.
+- **Score calibration is unmeasured.** No run has compared the OpenPitStop Score with
+ human ratings across a random sample of large third-party repositories.
 - **No independent security review.** The threat model, probe safety and report redaction
   have not been reviewed by an external security team.
-- **No semantic parity outside JS/TS and Python.** Generic audit coverage is lexical. An
+- **Semantic parity is JS/TS-only.** Generic audit coverage is lexical. An
   optional tree-sitter grammar can provide a structural parse in `pitstop languages`, but the
   audit still does not build a faithful import graph or call graph, and it labels the result
   `semantic: lexical`.

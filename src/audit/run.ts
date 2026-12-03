@@ -382,7 +382,7 @@ function categoryNotes(mode: AuditMode, full: FullScan | undefined): Partial<Rec
       mode === "quick"
         ? "Not measured in quick mode."
         : mode === "deep"
-          ? "Deterministic pattern rules only; no taint analysis."
+          ? "Deterministic pattern rules only; no dataflow pass in deep mode."
           : full?.security.status === "ok"
             ? "Static rules plus the repository's existing security analyzer; not a penetration test."
             : "Static pattern rules only; the existing security analyzer was unavailable, so this is not a full-mode security pass.",
@@ -466,14 +466,14 @@ function buildCoverage(
     { name: "Python scanner", available: true, used: index.files.some((file) => file.python), note: "Lexical/indentation scan, not an AST." },
     { name: "generic source indexer", available: true, used: index.files.some((file) => file.generic), note: "Lexical literals and long lines for every recognized source language; no AST or call graph." },
     { name: "git history", available: churnUsed, used: churnUsed, note: "Local history only; skipped in quick mode or when git is unavailable." },
-    { name: "static security rules", available: true, used: selected.includes("security"), note: "Pattern rules; no taint/dataflow." },
+    { name: "static security rules", available: true, used: selected.includes("security"), note: "Pattern rules; the JS/TS dataflow pass runs in full mode." },
     { name: "existing analyzers (full mode)", available: true, used: full !== undefined, note: full?.tests.note ?? "Dependency, security, duplication, tests, perf and reliability analyzers." },
   ];
   const limitations = [
     "Static analysis reads source, not runtime behaviour; a clean result is not proof of correctness.",
     "Only JavaScript/TypeScript receive a full parser and call graph. Python is scanned lexically. Every other recognized source language receives generic lexical rules (hardcoded URLs/paths, repeated magic numbers and long lines) but no AST, call graph or language-specific semantic analysis.",
     "Calls through method receivers, aliases and dynamic imports stay unresolved, so N+1 and execution-path findings can be undercounted.",
-    "Security results are pattern leads, not exploitability proofs. No taint or dataflow analysis runs.",
+    "Security results are pattern leads, not exploitability proofs. Full mode adds a bounded JavaScript/TypeScript dataflow pass; it is not type-aware and does not model dynamic dispatch.",
     "The Engineering Quality Score measures the rules and categories that were actually evaluated. It is not an industry benchmark.",
     "Duplication uses token similarity (90% threshold); semantic duplication with different identifiers is missed.",
     "Git churn is local history only; when git is unavailable, churn-based risks are skipped rather than guessed.",

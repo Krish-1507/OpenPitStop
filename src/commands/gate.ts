@@ -295,7 +295,8 @@ export const gate = new Command("gate")
   )
   .option("--json", "print a machine-readable gate result")
   .option("--strict", "exit non-zero for UNPROVEN as well as failed checks; only VERIFIED passes")
-  .action(async (repoArg: string, options: { score?: string; require?: string; json?: boolean; strict?: boolean }) => {
+.option("--require-signature", "require a baseline seal signed by the Ed25519 key pinned in PITSTOP_EVIDENCE_PUBLIC_KEY")
+  .action(async (repoArg: string, options: { score?: string; require?: string; json?: boolean; strict?: boolean; requireSignature?: boolean }) => {
     const repo = path.resolve(repoArg);
     const threshold = Number(options.score ?? 60);
     if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) throw new Error("--score must be a number from 0 to 100");
@@ -316,6 +317,8 @@ export const gate = new Command("gate")
         blocked: outcome.blocked,
         integrityVerdict: outcome.missingBaseline ? "CLEAN" : outcome.integrity.verdict,
         evidenceStatus: outcome.evidence?.status ?? "missing",
+evidenceSignatureStatus: outcome.evidence?.signatureStatus,
+evidenceSignatureReason: outcome.evidence?.reason,
         risk: outcome.missingBaseline ? "Low" : outcome.risk,
         currentScore: outcome.missingBaseline ? 0 : outcome.currentScore.score,
         currentGrade: outcome.missingBaseline ? "F" : outcome.currentScore.grade,
@@ -324,7 +327,7 @@ export const gate = new Command("gate")
         stale: outcome.stale,
         staleNote: outcome.staleNote,
       },
-      { threshold, require: requireLayers, strict: options.strict },
+      { threshold, require: requireLayers, strict: options.strict, requireSignature: options.requireSignature },
     );
     // fold legacy gate reasons that the matrix cannot see (staleness note etc.)
     for (const r of gateResult.reasons) {

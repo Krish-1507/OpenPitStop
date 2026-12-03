@@ -126,7 +126,7 @@ under `.pitstop/`; upload them as an artifact if you need the evidence after the
 | `fail-on` | empty | Run the complete scan gate and fail on confirmed findings at `critical`, `high`, `medium`, `low` (or `new` for baseline-only findings). |
 | `min-score` | empty | Run the complete scan gate and require this structural audit score (0-100). Fails closed when nothing is auditable. |
 | `reliability-runs` | `2` | Test repetitions for the complete scan gate (1-10). |
-| `version` | `latest` | Pin the CLI, e.g. `1.13.0`, for reproducible gates. |
+| `version` | `latest` | Pin the CLI, e.g. `1.14.0`, for reproducible gates. |
 
 If `fail-on` or `min-score` is set, the action runs **one** `pitstop scan` gate with both
 controls and skips the separate `pitstop ci` report pass, so a full repository is not scanned

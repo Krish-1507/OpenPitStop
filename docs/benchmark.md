@@ -94,6 +94,11 @@ shown under `noise` instead of being scored, because the paired defect is gone.
 Both are real defects a reviewer must still catch. They are recorded so the gap is visible,
 and `newly-detected` would mean the fixture is now stale, not that the benchmark passed.
 
+`pitstop bench` calls the pattern rules only. The interprocedural dataflow pass shipped in
+1.14.0 does cross function boundaries, and both known misses are dataflow misses, so a
+fixture here describes the rule stage rather than the whole scanner. The dataflow pass is
+measured separately, against third-party code, below.
+
 ### Known false positive (precision the numbers do not claim)
 
 - `benign-escaped-innerhtml` — the value reaches `innerHTML` after an `escapeHtml` helper. The
@@ -129,6 +134,37 @@ it is not a sample of real repositories, and it cannot estimate field precision 
 The honest signals are the shape of the set and the published gaps: 8 paired defects across
 two stacks, 2 recorded misses where taint crosses a hop, 1 recorded false positive where a
 mitigation is unmodelled, and 1 stack reported as not measured.
+
+## External pinned corpus
+
+Fixtures written by this project can only show that the rules still match their own
+examples. `pitstop bench-external` measures the scanner against **other people's code**,
+pinned to a commit, with labels adjudicated by reading that code and its own
+vulnerability tutorials before the scanner ran.
+
+| Repository | Commit | Labels | Detected | Precision | Recall |
+|---|---|---|---|---|---|
+| [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) | `c5cb68a` | 3 | 3 | 100% | 100% |
+| [Snyk Goof](https://github.com/snyk/goof) | `add14ba` | 3 | 3 | 100% | 100% |
+| **Combined** | | **6** | **6** | **100%** | **100%** |
+
+Every scoped finding on both repositories falls inside a labelled line window: there are no
+reported false positives in the measured scope. The same run with `--no-taint`, which
+switches the interprocedural pass off, detects 4 of 6 labels (100% precision, 66.7% recall).
+The two labels the rules alone miss are the cross-function flows — NodeGoat's `needle.get`
+SSRF and Goof's `redirectPage` open redirect — so the ablation says what the dataflow pass
+adds and what it costs (nothing, on this corpus).
+
+```bash
+npm run bench:external          # clone/update pinned checkouts, measure, report
+npm run bench:external:strict   # exit 1 on any missed label or unmatched finding
+```
+
+What these numbers do not mean: six labels on two JavaScript applications are a case study,
+not an estimate of field precision or recall. They say nothing about the Python, Go, Ruby,
+PHP, Java or C# scanners, which have no external corpus. And a static finding is a lead —
+the applications are never started, so no label is proven exploitable here and no missed
+label is proven safe.
 
 ## Reproduce and gate
 

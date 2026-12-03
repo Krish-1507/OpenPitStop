@@ -1,6 +1,6 @@
 # Execution, evidence and spending controls
 
-OpenPitStop 1.13.0 makes four controls part of normal execution.
+OpenPitStop 1.14.0 makes four controls part of normal execution.
 
 ## Candidate-bound evidence
 
@@ -23,8 +23,12 @@ own inputs cannot silently authorize the resulting state.
 Generated outputs and dependency directories follow the documented scan snapshot
 exclusions. Reinstalling tools/dependencies or changing remote services requires a
 fresh run: source identity does not attest to every external dependency or service.
-Digests are tamper-evident content checks, not authenticated signatures. An agent with
-write access can recompute a digest. Use protected CI for release authority.
+Digests are tamper-evident content checks, not authenticated signatures by themselves.
+An agent with write access can recompute a digest. Seals can additionally be signed with
+Ed25519 (`pitstop evidence-keygen`); `pitstop check-evidence` verifies a signature only
+against a pinned public key, and an invalid signature is always `CHEAT`. A signature
+proves the holder of that key sealed the bytes; it does not prove the seal describes a
+clean checkout or that the signer was authorised. Use protected CI for release authority.
 
 ## OS-isolated live security
 
