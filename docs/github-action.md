@@ -68,6 +68,40 @@ The action keeps the legacy gate for compatibility, so an `UNPROVEN` result can 
 `0` in older repositories. For a release that must prove itself, run
 `npx openpitstop check ship` (strict gate) in your workflow as a separate step.
 
+### SARIF and code scanning
+
+The CLI can export the same sealed evidence as SARIF 2.1.0:
+
+```bash
+pitstop report . --sarif # writes PITSTOP_REPORT.sarif
+```
+
+Upload it with `github/codeql-action/upload-sarif@v3` so findings become code-scanning
+alerts beside the PR diff. This repository dogfoods that in `pitstop.yml`; a minimal
+consumer job needs:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-node@v4
+    with: { node-version: 22 }
+  - run: npx openpitstop scan . --json > /dev/null
+  - run: npx openpitstop report . --sarif
+  - uses: github/codeql-action/upload-sarif@v3
+    with:
+      sarif_file: PITSTOP_REPORT.sarif
+      category: openpitstop
+```
+
+Code scanning requires GitHub Advanced Security for private repositories and a token
+with `security-events: write`; fork PRs get a read-only token, so gate the upload on
+`github.event.pull_request.head.repo.full_name == github.repository` (or use a
+trusted same-repository branch). The SARIF includes dismissed findings as suppressed
+results, with the original reason, rather than silently dropping them.
 ### Manual scan gate (no Action required)
 
 If you want the complete repository scan in an existing workflow, run the CLI directly:

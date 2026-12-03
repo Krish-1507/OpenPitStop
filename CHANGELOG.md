@@ -4,7 +4,27 @@ All notable changes to this project are documented here.
 
 ## [1.13.0] - 2026-12-01
 
+### Added
+
+- A tag-driven release workflow now verifies that the tag, `package.json`,
+  `package-lock.json` and `CHANGELOG.md` agree, runs typecheck and the full
+  suite, publishes to npm with provenance and only then creates the GitHub
+  Release. Re-running a failed release skips an already-published version, so
+  the GitHub Release step can be retried safely. The publish credential lives
+  in the protected `npm` environment; see `docs/release-controls.md`.
+- `pitstop --help` starts with a short "Start here / Verify a change /
+  Integrate" map instead of an undifferentiated wall of commands.
+
+### Changed
+
+- Pull-request CI now exports the sealed scan as SARIF and uploads it with
+  `github/codeql-action/upload-sarif`, so findings appear as code-scanning
+  alerts on the PR (same-repository branches only; fork tokens are read-only).
+- `scripts/release-check.mjs` and `npm run release:check -- vX.Y.Z` fail
+  closed on a tag/version/lockfile/changelog mismatch before npm is touched.
+
 ### Fixed
+
 
 - The static JSX accessibility pass now uses Babel's JSX AST instead of a
   hand-written tag scanner. Comments, string literals and template literals

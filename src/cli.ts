@@ -111,6 +111,27 @@ program
   )
   .option("--no-input", "never prompt, even on a terminal")
   .option("--skip-onboarding", "skip the guided flow and exit; useful in scripts that only use named commands")
+  .addHelpText(
+    "before",
+    [
+      "",
+      chalk.bold("Start here"),
+      "  pitstop                 guided setup or returning-user menu",
+      "  pitstop try .           zero-setup static check with a real baseline",
+      "  pitstop check quick .   fast static pass",
+      "  pitstop scan .          full repository scan and sealed evidence",
+      "",
+      chalk.bold("Verify a change"),
+      "  pitstop check ship .    typecheck, lint, tests, strict release gate",
+      "  pitstop gate .          independent evidence gate (exit 0/1/2)",
+      "  pitstop verify .        re-run tests and compare the sealed baseline",
+      "",
+      chalk.bold("Integrate"),
+      "  pitstop mcp             JSON-RPC stdio server for any coding agent",
+      "  pitstop install         slash commands for Claude, Cursor, Codex, ...",
+      "",
+    ].join("\n"),
+  )
   .action((opts: { setup?: boolean; yes?: boolean; input?: boolean; skipOnboarding?: boolean }) =>
     guidedFirstRun(opts),
   );

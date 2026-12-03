@@ -116,5 +116,29 @@ The server can write scan and repro artifacts to `.pitstop/`, exactly like the e
 CLI command. It is an interface, not a new authority: a client that can run `pitstop`
 could already run these commands.
 
+## Release publishing is tag-gated and provenance-backed
+
+A pushed version tag is the only release authority. The `Release` workflow verifies that
+the tag, `package.json`, `package-lock.json` and `CHANGELOG.md` all describe the same
+version, runs typecheck and the full test suite, publishes to npm with
+`--provenance`, and only then creates the GitHub Release.
+
+```bash
+npm version patch   # or minor/major; creates the commit and vX.Y.Z tag
+git push --follow-tags
+```
+
+Publishing requires the repository secret `NPM_TOKEN` (an npm automation/granular token
+with publish access) and the protected GitHub environment `npm`. Configure required
+reviewers and restrict deployment tags in repository settings; the workflow itself cannot
+grant that protection. If the exact version already exists on npm, the publish step is
+skipped so a failed GitHub Release step can be retried without republishing.
+
+Provenance uses GitHub OIDC (`id-token: write`) and binds the published tarball to
+this repository, workflow and commit. The npm credential is still a publish token, but
+it is read only inside the protected `npm` environment. A local `npm publish` remains
+possible for recovery, but it is not the release path: local publishes have no CI
+provenance, no tag check and no protected-environment approval.
+
 Sources: [Docker execution controls](https://docs.docker.com/engine/containers/run/),
 [Claude CLI budget semantics](https://code.claude.com/docs/en/cli-reference#flags).

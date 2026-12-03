@@ -62,6 +62,7 @@
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
     "test": "node --import tsx --test \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "release:check": "node scripts/release-check.mjs",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {

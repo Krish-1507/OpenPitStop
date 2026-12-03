@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  security-events: write
 
 # Only one OpenPitStop run per PR at a time; a newer push cancels the older run so
 # we never race two comment updates against each other.
@@ -76,3 +77,17 @@ jobs:
                 body: full,
               });
             }
+
+      # Upload the same sealed evidence as SARIF so findings become code-scanning
+      # alerts on the PR (and dedupe across pushes by category). Fork PRs get a
+      # read-only token, so only same-repository branches attempt the upload.
+      - name: Generate SARIF
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: node dist/cli.js report . --sarif
+
+      - name: Upload SARIF
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: PITSTOP_REPORT.sarif
+          category: openpitstop
