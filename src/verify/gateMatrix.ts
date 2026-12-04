@@ -170,35 +170,37 @@ export function evaluateGate(
   if (liveMismatch && !live.missingBaseline) layers.push({ id: "candidate", label: "Candidate identity", status: "UNPROVEN", detail: liveMismatch, reasons: [liveMismatch] });
 
   // ---- live: signed evidence (Ed25519 over the sealed digest metadata)
-if (opts.requireSignature) {
-  if (live.evidenceSignatureStatus === "verified") {
+  // Tampering is CHEAT in every mode; strict mode only adds a requirement for
+  // a verification to exist at all.
+  if (live.evidenceSignatureStatus === "invalid") {
     layers.push({
       id: "evidence-signature",
       label: "Evidence signature",
-      status: "PASS",
-      detail: "Ed25519 verified against the pinned key",
-      reasons: [],
+      status: "CHEAT",
+      detail: "signature present but invalid",
+      reasons: [live.evidenceSignatureReason ?? "the baseline seal's Ed25519 signature did not verify"],
     });
-  } else {
-    layers.push({
-      id: "evidence-signature",
-      label: "Evidence signature",
-      status: "FAIL",
-      detail: live.evidenceSignatureStatus ?? "absent",
-      reasons: [
-        `--require-signature: baseline seal is ${live.evidenceSignatureStatus ?? "absent"}${live.evidenceSignatureReason ? ` — ${live.evidenceSignatureReason}` : ""}`,
-      ],
-    });
+  } else if (opts.requireSignature) {
+    if (live.evidenceSignatureStatus === "verified") {
+      layers.push({
+        id: "evidence-signature",
+        label: "Evidence signature",
+        status: "PASS",
+        detail: "Ed25519 verified against the pinned key",
+        reasons: [],
+      });
+    } else {
+      layers.push({
+        id: "evidence-signature",
+        label: "Evidence signature",
+        status: "FAIL",
+        detail: live.evidenceSignatureStatus ?? "absent",
+        reasons: [
+          `--require-signature: baseline seal is ${live.evidenceSignatureStatus ?? "absent"}${live.evidenceSignatureReason ? ` — ${live.evidenceSignatureReason}` : ""}`,
+        ],
+      });
+    }
   }
-} else if (live.evidenceSignatureStatus === "invalid") {
-  layers.push({
-    id: "evidence-signature",
-    label: "Evidence signature",
-    status: "CHEAT",
-    detail: "signature present but invalid",
-    reasons: [live.evidenceSignatureReason ?? "the baseline seal's Ed25519 signature did not verify"],
-  });
-}
 
 // ---- sealed: baseline-aware verification
   layers.push(

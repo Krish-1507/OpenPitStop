@@ -5,7 +5,7 @@ import { exec } from "node:child_process";
 import chalk from "chalk";
 import { buildModel, escapeHtml, loadHistory, svgTrend } from "../report/format.js";
 import { computeScore, gradeHex, renderBadgeSvg } from "../report/score.js";
-import { checkEvidence } from "../evidence.js";
+import { checkEvidence, type EvidenceCheck } from "../evidence.js";
 import { enumerateFindings, type ReproFinding } from "../repro/ids.js";
 import type { ScanResult } from "../analyzers/types.js";
 
@@ -16,6 +16,16 @@ const SEV_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low
  * (inline CSS + inline SVG, zero external assets) built to be screenshotted and
  * posted on X/LinkedIn. Opens in the browser with `--open`.
  */
+
+/** Human label for an evidence check: never call a broken signature `signed`. */
+export function evidenceStatusText(ev: EvidenceCheck | null): string {
+  if (!ev || ev.status === "missing") return "evidence untracked";
+  if (ev.status === "tampered") return "evidence TAMPERED";
+  if (ev.signatureStatus === "invalid") return "signature INVALID";
+  if (ev.signatureStatus === "unverifiable") return "signature unverified";
+  if (ev.signatureStatus === "verified") return `signed ${ev.digest.slice(0, 8)}…`;
+  return "digest verified — unsigned";
+}
 
 function topFindings(latest: ScanResult | null): ReproFinding[] {
   if (!latest) return [];
@@ -152,12 +162,7 @@ export const share = new Command("share")
     const spark = svgTrend(scores, "#58a6ff");
 
     const latestEv = model.latestScan ? checkEvidence(model.latestScan) : null;
-    const evStatus =
-      latestEv?.status === "verified"
-        ? `signed ${latestEv.digest.slice(0, 8)}…`
-        : latestEv?.status === "tampered"
-          ? "evidence TAMPERED"
-          : "evidence untracked";
+    const evStatus = evidenceStatusText(latestEv);
 
     const chips: string[] = [];
     chips.push(`${sc?.score ?? 0}/100 ${sc?.grade ?? "?"}`);

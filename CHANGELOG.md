@@ -42,6 +42,17 @@ All notable changes to this project are documented here.
 - `npm` publishing now takes the attested tarball rather than re-packing at
   publish time.
 
+### Fixed
+
+- `gate --require-signature` reports a forged signature as `CHEAT` (exit 2)
+  instead of `FAILED`; `share` and `honesty` no longer present an invalid
+  signature as signed.
+- PR CI scans before generating SARIF, so the uploaded report is not empty,
+  and it skips the comment step when a fork PR has no write token.
+- `pitstop ci` removes its temporary base snapshot on every failure path.
+- Exported arrow and `const` functions are registered once by the taint pass,
+  and the new analyzer/benchmark/evidence files keep normal indentation.
+
 ### Limits still stated
 
 - Twelve labels on three small applications are not a field study. The TypeScript

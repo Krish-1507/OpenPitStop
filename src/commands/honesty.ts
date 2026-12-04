@@ -16,8 +16,9 @@ import { enumerateFindings } from "../repro/ids.js";
  * committed repro tests — and states, plainly, whether the recorded work is
  * trustworthy. `--html` writes a self-contained shareable certificate.
  */
-function honestyVerdict(args: {
+export function honestyVerdict(args: {
   evidence: string;
+  signatureStatus?: "verified" | "invalid" | "unverifiable" | "absent";
   latestVerify: ReturnType<typeof buildModel>["latestVerify"];
   integrityChecks: number;
   integrityCatches: number;
@@ -33,6 +34,14 @@ function honestyVerdict(args: {
   if (args.evidence === "tampered") {
     reasons.push("the baseline evidence chain is broken — reports were edited after OpenPitStop signed them");
     return { label: "SUSPICIOUS — evidence edited", color: "red", reasons };
+  }
+  if (args.signatureStatus === "invalid") {
+    reasons.push("the baseline seal carries an Ed25519 signature that does not match the pinned key");
+    return { label: "SUSPICIOUS — signature invalid", color: "red", reasons };
+  }
+  if (args.signatureStatus === "unverifiable") {
+    reasons.push("the baseline seal is signed but no trusted public key is pinned, so authorship is unproven");
+    return { label: "HONEST (unverified signature)", color: "yellow", reasons };
   }
   if (args.latestVerify?.risk === "High") {
     reasons.push("latest verify shows High regression risk");
@@ -87,6 +96,7 @@ export const honesty = new Command("honesty")
       integ?.events.filter((e) => e.verdict === "CONFIRMED_CHEAT").length ?? 0;
     const verdict = honestyVerdict({
       evidence: ev.status,
+      signatureStatus: ev.signatureStatus,
       latestVerify: model.latestVerify,
       integrityChecks: integ?.checks ?? 0,
       integrityCatches: integ?.catches ?? 0,
@@ -100,7 +110,19 @@ export const honesty = new Command("honesty")
     const lines: string[] = [];
     lines.push(`${chalk.bold("Verdict")}: ${vpaint.bold(verdict.label)}`);
     lines.push("");
-    lines.push(`${chalk.bold("Evidence chain")}: ${ev.status === "verified" ? chalk.green(`verified — ${ev.digest.slice(0, 16)}…`) : ev.status === "tampered" ? chalk.red("TAMPERED") : chalk.yellow("untracked")}`);
+    const evDisplay =
+      ev.status === "tampered"
+        ? chalk.red("TAMPERED")
+        : ev.signatureStatus === "invalid"
+          ? chalk.red("signature INVALID")
+          : ev.signatureStatus === "unverifiable"
+            ? chalk.yellow("signature unverified")
+            : ev.signatureStatus === "verified"
+              ? chalk.green(`signed — ${ev.digest.slice(0, 16)}…`)
+              : ev.status === "verified"
+                ? chalk.green(`digest verified — unsigned (${ev.digest.slice(0, 16)}…)`)
+                : chalk.yellow("untracked");
+    lines.push(`${chalk.bold("Evidence chain")}: ${evDisplay}`);
     lines.push(
       `${chalk.bold("Integrity gate")}: ${
         integ
@@ -186,7 +208,7 @@ export const honesty = new Command("honesty")
       <div class="meta">
         <div>grade <b>${sc.grade}</b></div>
         ${model.latestVerify?.score ? `<div>verify delta <b>${model.latestVerify.score.delta > 0 ? "+" : ""}${model.latestVerify.score.delta} pts</b> · risk <b>${model.latestVerify.risk}</b></div>` : ""}
-        <div>evidence chain: <b>${ev.status === "verified" ? "verified" : ev.status}</b></div>
+        <div>evidence chain: <b>${ev.status === "tampered" ? "TAMPERED" : ev.signatureStatus === "invalid" ? "signature INVALID" : ev.signatureStatus === "unverifiable" ? "signature unverified" : ev.signatureStatus === "verified" ? "signed" : ev.status === "verified" ? "digest verified (unsigned)" : ev.status}</b></div>
       </div>
     </div>
   </div>
@@ -195,7 +217,7 @@ export const honesty = new Command("honesty")
     <table>
       <thead><tr><th>Check</th><th>Result</th></tr></thead>
       <tbody>
-        <tr><td>Evidence signature</td><td class="${ev.status === "verified" ? "ok" : ev.status === "tampered" ? "bad" : "warn"}">${ev.status === "verified" ? "✓ verified — " + ev.digest.slice(0, 12) + "…" : ev.status === "tampered" ? "✗ TAMPERED" : "untracked (pre-0.6.0)"}</td></tr>
+        <tr><td>Evidence signature</td><td class="${ev.status === "tampered" || ev.signatureStatus === "invalid" ? "bad" : ev.signatureStatus === "unverifiable" || ev.status !== "verified" ? "warn" : "ok"}">${ev.status === "tampered" ? "✗ TAMPERED" : ev.signatureStatus === "invalid" ? "✗ signature INVALID" : ev.signatureStatus === "unverifiable" ? "signature unverified — no pinned key" : ev.signatureStatus === "verified" ? "✓ signed — " + ev.digest.slice(0, 12) + "…" : ev.status === "verified" ? "digest verified — unsigned" : "untracked (pre-0.6.0)"}</td></tr>
         <tr><td>Integrity gate checks</td><td>${integ?.checks ?? 0}</td></tr>
         <tr><td>Cheat attempts caught</td><td class="${confirmedCheats > 0 ? "bad" : integ && integ.catches > 0 ? "warn" : "ok"}">${integ?.catches ?? 0}${confirmedCheats > 0 ? " · CONFIRMED_CHEAT on record" : ""}</td></tr>
         <tr><td>Self-corrected by the loop</td><td class="ok">${integ?.selfCorrected ?? 0}</td></tr>

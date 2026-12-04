@@ -45,6 +45,10 @@ assert.equal(required.exitCode, 1);
 assert.equal(required.layers.find((l) => l.id === "evidence-signature")?.status, "FAIL");
 const invalid = evaluateGate(repo, live({ evidenceSignatureStatus: "invalid", evidenceSignatureReason: "forged" }), { threshold: 60 });
 assert.equal(invalid.verdict, "CHEAT");
+const strictInvalid = evaluateGate(repo, live({ evidenceSignatureStatus: "invalid", evidenceSignatureReason: "forged" }), { threshold: 60, requireSignature: true });
+assert.equal(strictInvalid.verdict, "CHEAT");
+assert.equal(strictInvalid.exitCode, 2);
+assert.equal(strictInvalid.layers.find((l) => l.id === "evidence-signature")?.status, "CHEAT");
 } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 
