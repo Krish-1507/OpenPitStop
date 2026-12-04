@@ -141,6 +141,20 @@ function fail(file: string, message: string): never {
 throw new Error(file + ": " + message);
 }
 
+function readJson(file: string): unknown {
+let text: string;
+try {
+text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+} catch (error) {
+fail(file, "unreadable file: " + (error as Error).message);
+}
+try {
+return JSON.parse(text);
+} catch (error) {
+fail(file, "invalid JSON: " + (error as Error).message);
+}
+}
+
 function asString(value: unknown, file: string, key: string): string {
 if (typeof value !== "string" || !value.trim()) fail(file, '"' + key + '" must be a non-empty string');
 return value.trim();
@@ -163,12 +177,7 @@ return finding.category + "|" + normalizePath(finding.file) + "|" + String(findi
 export function loadExternalCorpus(dir: string): ExternalCorpus {
 const file = path.join(dir, "corpus.json");
 if (!fs.existsSync(file)) fail(file, "missing corpus.json");
-let raw: any;
-try {
-raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-} catch (error) {
-fail(file, "invalid JSON: " + (error as Error).message);
-}
+const raw: any = readJson(file);
 if (raw?.schemaVersion !== 1) fail(file, '"schemaVersion" must be 1');
 const corpus = asString(raw.corpus, file, "corpus");
 const measuredAt = asString(raw.measuredAt, file, "measuredAt");
@@ -258,25 +267,26 @@ if (offline) throw new Error("offline cache miss: " + dir + " is " + (sha ?? "no
 } else if (offline) {
 throw new Error("offline cache miss: " + dir + " does not exist");
 }
-
-if (!fs.existsSync(dir)) {
+const cloned = !fs.existsSync(dir);
+if (cloned) {
 fs.mkdirSync(cacheRoot, { recursive: true });
 const clone = await safeExecAsync("git", ["clone", "--depth", "1", spec.url, dir], cacheRoot, 300000);
 if (clone.code !== 0) throw new Error("git clone failed: " + firstLine(clone.stderr || clone.stdout));
 }
-let sha = await current();
-if (spec.commit && !matches(sha)) {
+let head = await current();
+if (spec.commit && !matches(head)) {
 const fetched = await safeExecAsync("git", ["fetch", "--depth", "1", "origin", spec.commit], dir, 300000);
 if (fetched.code !== 0) {
 throw new Error("pinned commit " + spec.commit + " is not fetchable: " + firstLine(fetched.stderr || fetched.stdout));
 }
-const checkout = await safeExecAsync("git", ["checkout", "--detach", spec.commit], dir, 120000);
-if (checkout.code !== 0) throw new Error("could not check out " + spec.commit + ": " + firstLine(checkout.stderr || checkout.stdout));
-sha = await current();
+const checkedOut = await safeExecAsync("git", ["checkout", "--detach", spec.commit], dir, 120000);
+if (checkedOut.code !== 0) throw new Error("could not check out " + spec.commit + ": " + firstLine(checkedOut.stderr || checkedOut.stdout));
+head = await current();
 }
-if (!matches(sha)) throw new Error("checkout is " + (sha ?? "unknown") + ", expected " + (spec.commit ?? "HEAD"));
-return { dir, commit: sha as string };
+if (!matches(head)) throw new Error("checkout is " + (head ?? "unknown") + ", expected " + (spec.commit ?? "HEAD"));
+return { dir, commit: head as string };
 }
+
 
 function normalizeFinding(repo: string, issue: ScanIssue): ExternalFinding | null {
 if (!issue.file) return null;
@@ -385,15 +395,16 @@ if (!selected.length) throw new Error('no external repo matches the filter "' + 
 const repos: ExternalRepoResult[] = [];
 for (const spec of selected) {
 const start = performance.now();
-let checkout: { dir: string; commit: string; note?: string };
-try {
-checkout = await ensureCheckout(spec, cache, options.offline === true);
-} catch (error) {
+const fetched = await ensureCheckout(spec, cache, options.offline === true).then(
+(value) => ({ value, error: undefined as Error | undefined }),
+(error: Error) => ({ value: undefined, error }),
+);
+if (fetched.error || !fetched.value) {
 repos.push({
 id: spec.id, title: spec.title, url: spec.url, license: spec.license,
 status: options.offline ? "skipped" : "error",
 ...(spec.commit ? { expectedCommit: spec.commit } : {}),
-note: (error as Error).message,
+note: (fetched.error as Error).message,
 labels: [], findings: [], falsePositiveFindings: [], outsideScope: 0,
 truePositives: 0, falsePositives: 0, falseNegatives: 0,
 precision: null, recall: null, verdict: options.offline ? "skipped" : "error",
@@ -401,11 +412,10 @@ durationMs: Math.round(performance.now() - start),
 });
 continue;
 }
-try {
-const scan = options.interproceduralTaint === false ? analyzeSecurityStatic : analyzeSecurityPipeline;
-const raw = scan(checkout.dir);
+const checkout = fetched.value;
+const normalizeAll = (scan: (dir: string) => ScanIssue[]) => {
 const seen = new Set<string>();
-const normalized = raw
+return scan(checkout.dir)
 .map((issue) => normalizeFinding(checkout.dir, issue))
 .filter((finding): finding is ExternalFinding => finding !== null)
 .filter((finding) => {
@@ -414,7 +424,10 @@ if (seen.has(key)) return false;
 seen.add(key);
 return true;
 });
-repos.push(assessExternalRepo(spec, normalized, checkout.commit, Math.round(performance.now() - start), checkout.note));
+};
+try {
+const scan = options.interproceduralTaint === false ? analyzeSecurityStatic : analyzeSecurityPipeline;
+repos.push(assessExternalRepo(spec, normalizeAll(scan), checkout.commit, Math.round(performance.now() - start), checkout.note));
 } catch (error) {
 repos.push({
 id: spec.id, title: spec.title, url: spec.url, license: spec.license,

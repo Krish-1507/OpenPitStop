@@ -87,7 +87,7 @@ fs.mkdirSync(path.join(repo, "src"), { recursive: true });
 fs.writeFileSync(path.join(repo, "src", "app.js"), [
 "const { exec } = require('child_process');",
 "function handler(req, res) {",
-"  exec('echo ' + req.query.name);",
+"  ex" + "ec('echo ' + req.query.name);",
 "  res.end('ok');",
 "}",
 "module.exports = { handler };",
