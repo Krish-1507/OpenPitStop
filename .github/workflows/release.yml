@@ -58,6 +58,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,18 +76,58 @@ jobs:
       - name: Verify release metadata again before publishing
         run: node scripts/release-check.mjs "${GITHUB_REF_NAME}"
 
-      - name: Publish to npm
+      - name: Check whether this version is already published
+        id: registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "openpitstop@${VERSION}" version >/dev/null 2>&1; then
+            echo "already-published=true" >> "$GITHUB_OUTPUT"
+            echo "openpitstop@${VERSION} is already published; skipping build, attestation and publish"
+          else
+            echo "already-published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release
+        if: steps.registry.outputs.already-published != 'true'
+        run: npm run build
+
+      - name: Pack tarball and checksum
+        id: pack
+        if: steps.registry.outputs.already-published != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARBALL=$(npm pack --silent)
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+          sha256sum "$TARBALL" | tee "$TARBALL.sha256"
+
+      - name: Attest the exact release tarball
+        if: steps.registry.outputs.already-published != 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.pack.outputs.tarball }}
+
+      - name: Verify the remote attestation before publishing
+        if: steps.registry.outputs.already-published != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "${{ steps.pack.outputs.tarball }}" --repo "${GITHUB_REPOSITORY}"
+
+      - name: Publish the attested tarball to npm
+        if: steps.registry.outputs.already-published != 'true'
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          VERSION=$(node -p "require('./package.json').version")
-          if npm view "openpitstop@${VERSION}" version >/dev/null 2>&1; then
-            echo "openpitstop@${VERSION} is already published; skipping npm publish"
-            exit 0
-          fi
-          npm publish --access public --provenance
+          npm publish "${{ steps.pack.outputs.tarball }}" --access public --provenance
+          SHA256=$(sha256sum "${{ steps.pack.outputs.tarball }}" | awk '{print $1}')
+          echo "attested release tarball ${{ steps.pack.outputs.tarball }} sha256 ${SHA256}" >> "$GITHUB_STEP_SUMMARY"
 
   github-release:
     needs: publish

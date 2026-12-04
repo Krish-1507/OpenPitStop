@@ -331,7 +331,10 @@ returns a nonzero exit. [Verification stack](docs/repo-discipline.md).
 local application and sends supported attack probes, recording requests, responses and
 intercepted outbound activity. Findings distinguish static indications from runtime evidence.
 The [security matrix](docs/security.md) describes the built-in checks; optional Semgrep
-adds a separate SAST engine. Scans also include infrastructure analysis (Docker,
+adds a separate SAST engine. JavaScript/TypeScript also gets two bounded dataflow passes:
+the Babel pass follows request values by name and import, and the TypeScript-checker pass
+resolves declared parameter types and symbols across files, so a renamed `httpReq: Request`
+is still a source. Both are bounded and reported as `[indicated]`, never as exploit proof. Scans also include infrastructure analysis (Docker,
 Compose, Kubernetes/Helm, Terraform, GitHub Actions, SQL and config), promoted
 business-logic/access-control findings (IDOR, price tampering, JWT weakness), and a
 deterministic risk score that distinguishes "this file contains a route" from proof
@@ -543,7 +546,7 @@ demo, not adoption evidence. The honest answers matter more than the tagline:
 | Can it find vulnerabilities? | It finds common, pattern-visible classes and can run opt-in scripted probes. It does not synthesize novel business-logic exploits or reason like a context-aware human pentester. False positives and missed context-heavy bugs are expected. |
 | Will it work in my monorepo? | Declared npm, pnpm, Yarn and Bun workspaces are discovered, and workspace test scripts can run through one recursive command. Root build markers (Make, CMake, Bazel, Maven, Gradle, Cargo, Go, Swift, .NET, Just, Task, Mix and others) are reported. Configure/install steps are never guessed; nested build files may be missed. |
 | Is it a drop-in replacement for my current tools? | No. If you already run a mature CI, SAST, architecture linter or security program, keep it. OpenPitStop is an optional local workflow and evidence layer, not a substitute for those controls. |
-| Is it proven at scale? | No. The test suite, self-authored fixtures and the pinned external corpus are useful engineering checks, but three labels in one third-party repository are a case study, not an independent field study of large repositories. Treat first results as hypotheses to verify. |
+| Is it proven at scale? | No. The test suite, self-authored fixtures and the pinned external corpus are useful engineering checks, but twelve labels in three third-party repositories are a case study, not an independent field study of large repositories. Treat first results as hypotheses to verify. |
 
 Evaluate it on your own code, not on the demo:
 
@@ -572,7 +575,7 @@ remain useful alongside it; the project does not claim universal detection super
 | [Aider](https://aider.chat/docs/repomap.html) | AI coding with repository maps and relevant context | A host editing agent; PitStop adds independently executed checks around its changes. |
 
 Research checked **2026-09-25** against the linked primary sources; the command surface was
-re-verified for **2026-12-01** (1.14.0). This is a capability comparison, not a benchmark.
+re-verified for **2026-12-05** (1.15.0). This is a capability comparison, not a benchmark.
 [Detailed audit, research and next milestones](docs/engineering-review.md).
 
 ## Architecture and limits

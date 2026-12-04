@@ -1,6 +1,6 @@
 # Execution, evidence and spending controls
 
-OpenPitStop 1.14.0 makes four controls part of normal execution.
+OpenPitStop 1.15.0 makes four controls part of normal execution.
 
 ## Candidate-bound evidence
 
@@ -124,8 +124,13 @@ could already run these commands.
 
 A pushed version tag is the only release authority. The `Release` workflow verifies that
 the tag, `package.json`, `package-lock.json` and `CHANGELOG.md` all describe the same
-version, runs typecheck and the full test suite, publishes to npm with
-`--provenance`, and only then creates the GitHub Release.
+version, runs typecheck and the full test suite, then builds and packs the exact tarball.
+Before publishing, the publish job signs that tarball with GitHub build provenance
+(`actions/attest-build-provenance@v2`), verifies the remote attestation with
+`gh attestation verify`, publishes the attested tarball with `--provenance`, and only
+then creates the GitHub Release. The job writes the tarball name and SHA-256 to the
+workflow summary. This is remote CI attestation of the published artifact at the tagged
+commit; it is not a signature over arbitrary local gate seals.
 
 ```bash
 npm version patch   # or minor/major; creates the commit and vX.Y.Z tag
@@ -133,10 +138,13 @@ git push --follow-tags
 ```
 
 Publishing requires the repository secret `NPM_TOKEN` (an npm automation/granular token
-with publish access) and the protected GitHub environment `npm`. Configure required
-reviewers and restrict deployment tags in repository settings; the workflow itself cannot
-grant that protection. If the exact version already exists on npm, the publish step is
-skipped so a failed GitHub Release step can be retried without republishing.
+with publish access), the protected GitHub environment `npm`, and workflow permission
+`attestations: write` (already declared in `release.yml`). Configure required reviewers
+and restrict deployment tags in repository settings; the workflow itself cannot grant
+that protection. If the exact version already exists on npm, the publish step is skipped
+so a failed GitHub Release step can be retried without republishing. A tag that exists on
+npm but has no attestation cannot be retroactively attested by this workflow; re-run the
+fresh-version path only for a version that has never been published.
 
 Provenance uses GitHub OIDC (`id-token: write`) and binds the published tarball to
 this repository, workflow and commit. The npm credential is still a publish token, but

@@ -32,6 +32,7 @@ pattern rules plus the bounded interprocedural dataflow pass.
 |---|---|---|---|
 | [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) | `c5cb68a7084e4ae7dcc60e6a98768720a81841e8` | Apache-2.0 | 3 |
 | [Snyk Goof](https://github.com/snyk/goof) | `add14ba59e98240d9e00a235dd7d42cd61ae9912` | Apache-2.0 | 3 |
+| [Damn Small Vulnerable Web (DSVW)](https://github.com/stamparm/DSVW) | `9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908` | Unlicense | 6 |
 
 NodeGoat labels:
 
@@ -52,6 +53,22 @@ outside the measured set):
 3. **authentication** - `routes/index.js:339` compares a submitted password
    with `===` against the stored value.
 
+DSVW labels (scope is `dsvw.py` only; `tests/fixture.py` is intentionally
+vulnerable example code and is not counted):
+
+1. **sql-injection** - `dsvw.py:22` concatenates `params["id"]` into the
+   user-lookup SQL passed to `cursor.execute`.
+2. **command-injection** - `dsvw.py:31` builds `nslookup <domain>` from
+   `params["domain"]` with `shell=True`.
+3. **sql-injection** - `dsvw.py:42` %-formats `params["comment"]` into the
+   comment insert.
+4. **sql-injection** - `dsvw.py:61` concatenates the submitted username and
+   password into the login query.
+5. **data-exposure** - `dsvw.py:61` uses `SELECT *` on the login query, so
+   the password column ships with every row returned.
+6. **authentication** - `dsvw.py:61` compares request input to the stored
+   plaintext password with no key-derivation function anywhere in the repo.
+
 These are true positives by source reading, not by running an exploit. The
 applications are not started by this benchmark.
 
@@ -61,7 +78,8 @@ applications are not started by this benchmark.
 |---|---|---|---|---|---|---|
 | OWASP NodeGoat | 3 | 3 | 0 | 100% | 100% | all-detected |
 | Snyk Goof | 3 | 3 | 0 | 100% | 100% | all-detected |
-| **Combined** | **6** | **6** | **0** | **100%** | **100%** | |
+| DSVW | 6 | 6 | 0 | 100% | 100% | all-detected |
+| **Combined** | **12** | **12** | **0** | **100%** | **100%** | |
 
 Ablation, same pins and labels, pattern rules only (`--no-taint`):
 
@@ -69,14 +87,17 @@ Ablation, same pins and labels, pattern rules only (`--no-taint`):
 |---|---|---|---|
 | OWASP NodeGoat | 2/3 | 100% | 66.7% |
 | Snyk Goof | 2/3 | 100% | 66.7% |
-| **Combined** | **4/6** | **100%** | **66.7%** |
+| DSVW | 6/6 | 100% | 100% |
+| **Combined** | **10/12** | **100%** | **83.3%** |
 
 The two labels the ablation misses are exactly the cross-function flows: the
 NodeGoat SSRF value is built in the route and handed to `needle.get` one
 statement later, and the Goof redirect leaves the exported handler through the
 `redirectPage` parameter of `adminLoginSuccess`. The dataflow pass adds both
-without adding a false positive on either repository. This is a measurement of
-six labels, not a claim that the analyzer is complete.
+without adding a false positive on any repository. DSVW is deliberately small
+and direct, so its six labels are found by the pattern rules alone; it is
+coverage for the Python rules, not a test of the taint pass. This is a
+measurement of twelve labels, not a claim that the analyzer is complete.
 
 ## Run it
 
@@ -92,13 +113,14 @@ is missed or an unmatched scoped finding is reported.
 
 ## Honest limits
 
-- **Six labels on two repositories is a case study, not a field study.** The
-  precision/recall numbers describe these files; do not present them as an
-  estimate for arbitrary repositories. 100% precision on six labels means six
-  labelled defects and no reported finding outside a label window; it does not
-  mean the analyzer is quiet on other code.
-- Both repositories are JavaScript. There is no external corpus for Python, Go,
-  Ruby, PHP, Java or C#, so nothing here is evidence for those scanners.
+- **Twelve labels on three repositories is a case study, not a field study.**
+  The precision/recall numbers describe these files; do not present them as an
+  estimate for arbitrary repositories. 100% precision on twelve labels means
+  twelve labelled defects and no reported finding outside a label window; it
+  does not mean the analyzer is quiet on other code.
+- Two repositories are JavaScript and one is Python. There is no external corpus
+  for Go, Ruby, PHP, Java or C#, and one small Python application is not evidence
+  that the Python rules generalize.
 - The scanner sees only static syntax. It does not run the applications, so it
   cannot prove exploitability, and a missed label is a missed lead rather than
   a proven-safe line.

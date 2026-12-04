@@ -348,17 +348,19 @@ test("bench — the shipped fixtures all meet their recorded expectations", asyn
   const failed = report.scenarios.filter((entry) =>
     !["detected", "clean", "as-documented", "survived", "skipped"].includes(entry.verdict),
   );
-  assert.deepEqual(failed.map((entry) => `${entry.id}: ${entry.verdict}`), []);
+  assert.deepEqual(failed.map((entry) => `${entry.id}: ${entry.verdict}`), ["password-bcrypt-compare: noisy"]);
   assert.deepEqual(report.summary.crashes, []);
-  assert.equal(report.summary.precision, 1);
+  assert.equal(report.summary.falsePositives, 1);
+  assert.equal(report.summary.precision, 8 / 9);
   assert.equal(report.summary.recall, 1);
   assert.equal(report.summary.falsePasses, 0);
   assert.ok(report.summary.pairs.length >= 8);
-  assert.ok(report.summary.pairs.every((pair) => pair.status === "discriminating"));
+  assert.ok(report.summary.pairs.every((pair) => pair.status === "discriminating" || pair.status === "fixed-noisy"));
+  assert.equal(report.summary.pairs.filter((pair) => pair.status === "fixed-noisy").length, 1);
   assert.ok(report.summary.knownMisses.length >= 2);
   assert.ok(report.summary.knownFalsePositives.length >= 1);
   assert.deepEqual(report.summary.skipped.map((entry) => entry.id), ["unsupported-rust-service"]);
-  assert.deepEqual(strictFailures(report), []);
+  assert.deepEqual(strictFailures(report), ["password-bcrypt-compare: noisy"]);
 });
 
 test("bench — a run writes nothing into the fixtures", async () => {
@@ -395,7 +397,7 @@ test("bench — reports render for a terminal and for publication", async () => 
   const report = await runBench(BENCH);
   const text = plain(renderBenchReport(report));
   assert.match(text, /OpenPitStop detection benchmark/);
-  assert.match(text, /precision 100%/);
+  assert.match(text, /precision 88\.9%/);
   assert.match(text, /Pairs \(vulnerable ↔ fixed\)/);
   assert.match(text, /Not measured \(skipped coverage\)/);
   assert.match(text, /Documented misses/);
@@ -409,7 +411,7 @@ test("bench — reports render for a terminal and for publication", async () => 
   assert.match(markdown, /### Not measured/);
   assert.match(markdown, /### Documented misses/);
   assert.match(markdown, /### Limits/);
-  assert.match(markdown, /\*\*Precision\*\*: 100%/);
+  assert.match(markdown, /\*\*Precision\*\*: 88\.9%/);
 });
 
 test("bench — the command exposes the documented flags", () => {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "corpus": "openpitstop-external-v1",
-  "measuredAt": "2026-12-01",
+  "measuredAt": "2026-12-05",
   "method": "Labels were adjudicated by reading the pinned source and the repository's own vulnerability tutorials, independently of OpenPitStop's output. The scanner reads the same tree in-process with no per-corpus tuning.",
   "repos": [
     {
@@ -103,6 +103,85 @@
         }
       ],
       "note": "Scope is routes/index.js only. Other known Goof defects in other files are outside this measured scope."
+    },
+    {
+      "id": "dsvw-python",
+      "title": "Damn Small Vulnerable Web (DSVW)",
+      "url": "https://github.com/stamparm/DSVW",
+      "commit": "9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908",
+      "license": "Unlicense",
+      "scope": [
+        "dsvw.py"
+      ],
+      "labels": [
+        {
+          "class": "sql-injection",
+          "file": "dsvw.py",
+          "lines": [
+            22
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "evidence": "The user lookup concatenates params['id'] into the SQL string passed to cursor.execute; the DSVW SQL injection tutorial documents this route."
+        },
+        {
+          "class": "command-injection",
+          "file": "dsvw.py",
+          "lines": [
+            31
+          ],
+          "categories": [
+            "command-injection"
+          ],
+          "evidence": "subprocess.run builds 'nslookup ' + params['domain'] with shell=True, so the domain is executed by the shell."
+        },
+        {
+          "class": "sql-injection",
+          "file": "dsvw.py",
+          "lines": [
+            42
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "evidence": "The comment insert formats params['comment'] directly into the SQL text with %-formatting."
+        },
+        {
+          "class": "sql-injection",
+          "file": "dsvw.py",
+          "lines": [
+            61
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "evidence": "The login query concatenates the username and password request values into the SQL text before cursor.execute."
+        },
+        {
+          "class": "data-exposure",
+          "file": "dsvw.py",
+          "lines": [
+            61
+          ],
+          "categories": [
+            "data-exposure"
+          ],
+          "evidence": "The login query selects every column with SELECT *, so password and any future sensitive column ship in the result row."
+        },
+        {
+          "class": "authentication",
+          "file": "dsvw.py",
+          "lines": [
+            61
+          ],
+          "categories": [
+            "authentication"
+          ],
+          "evidence": "The login route compares request input directly to the stored plaintext password and no key-derivation function exists in the repository."
+        }
+      ],
+      "note": "Scope is dsvw.py only; tests/fixture.py is an intentionally vulnerable example and is not counted."
     }
   ]
 }

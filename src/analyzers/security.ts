@@ -4,6 +4,7 @@ import path from "node:path";
 import { commandExists, detectLanguage, safeExecAsync } from "./util.js";
 import { analyzeSecurityStatic } from "./securityStatic.js";
 import { analyzeInterproceduralTaint } from "./interproceduralTaint.js";
+import { analyzeTypeAwareTaint } from "./typeAwareTaint.js";
 import { analyzeAdvancedSecurity } from "../security/advanced.js";
 import { analyzeInfrastructure } from "../security/infrastructure.js";
 import { analyzeDependencyHygiene } from "../security/dependencies.js";
@@ -21,12 +22,19 @@ export async function analyzeSecurity(repo: string): Promise<SecurityResult> {
   // authz gaps, money inputs). Its findings are labeled [indicated].
   const issues: ScanIssue[] = [
     ...analyzeSecurityStatic(repo),
- ...analyzeInterproceduralTaint(repo),
+    ...analyzeInterproceduralTaint(repo),
     ...analyzeAdvancedSecurity(repo),
     ...analyzeInfrastructure(repo),
     ...analyzeDependencyHygiene(repo),
   ];
   let depNote: string | undefined;
+
+  // TypeScript-checker-aware pass. It is additive to the Babel pass and can
+  // be skipped when typescript is unavailable; the note says so instead of
+  // silently claiming the deeper analysis ran.
+  const typed = await analyzeTypeAwareTaint(repo);
+  issues.push(...typed.issues);
+  if (typed.note) depNote = depNote ? `${depNote}; ${typed.note}` : typed.note;
 
   if (lang === "js") {
     // npm audit exits 1 when vulnerabilities exist but still prints the full

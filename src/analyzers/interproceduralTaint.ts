@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "@babel/parser";
 import { walkFiles } from "./util.js";
+import { sinkRuleFor, type SinkSeverity } from "./securitySinks.js";
 import type { ScanIssue } from "./types.js";
 
 /**
@@ -33,8 +34,6 @@ const MAX_PASSES = 8;
 
 const SOURCE_NAMES = new Set(["req", "request", "ctx", "context"]);
 
-type Severity = "high" | "critical" | "medium";
-
 interface ImportRef {
 file: string;
 name: string;
@@ -61,7 +60,7 @@ exports: Map<string, string>;
 
 interface SinkHit {
 category: string;
-severity: Severity;
+severity: SinkSeverity;
 file: string;
 line: number;
 sink: string;
@@ -323,50 +322,6 @@ add(m[1], node.right.name);
 }
 }
 
-interface SinkRule {
-re: RegExp;
-category: string;
-severity: Severity;
-arg: number;
-what: string;
-fix: string;
-}
-
-const SINKS: SinkRule[] = [
-{
-re: /^(?:[A-Za-z_$][\w$]*\.)?(?:res|reply|response|ctx)\.redirect$/,
-category: "open-redirect",
-severity: "medium",
-arg: 0,
-what: "redirect destination",
-fix: "allowlist redirect destinations (constant allowlist or same-origin check) before res.redirect",
-},
-{
-re: /^(?:fetch|axios(?:\.(?:get|post|put|patch|delete|request))?|got(?:\.(?:get|post))?|needle(?:\.(?:get|post))?|superagent(?:\.(?:get|post))?|request|https?\.(?:get|request))$/,
-category: "ssrf",
-severity: "high",
-arg: 0,
-what: "outbound request URL",
-fix: "allow only an explicit host allowlist and block private/link-local ranges before the request",
-},
-{
-re: /^(?:child_process\.)?(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)$/,
-category: "command-injection",
-severity: "critical",
-arg: 0,
-what: "shell command",
-fix: "never build a shell command from request data; use execFile with a fixed binary and an argument array",
-},
-{
-re: /^(?:fs\.)?(?:readFile|readFileSync|readdir|readdirSync|createReadStream|writeFile|writeFileSync|stat|statSync)$/,
-category: "path-traversal",
-severity: "high",
-arg: 0,
-what: "filesystem path",
-fix: "resolve the path and reject anything that escapes a fixed root before reading or writing",
-},
-];
-
 interface State {
 file: ParsedFile;
 fn: FuncInfo;
@@ -425,11 +380,8 @@ const id = target.file.exports.get(target.name ?? "");
 return id ? engine.functions.get(id) ?? null : null;
 }
 
-function sinkFor(callee: any): SinkRule | null {
-const p = calleePath(callee);
-if (!p) return null;
-for (const rule of SINKS) if (rule.re.test(p)) return rule;
-return null;
+function sinkFor(callee: any): ReturnType<typeof sinkRuleFor> {
+return sinkRuleFor(calleePath(callee));
 }
 
 function isTainted(node: any, state: State, engine: Engine): boolean {

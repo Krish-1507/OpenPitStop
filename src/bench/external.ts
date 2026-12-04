@@ -130,7 +130,7 @@ return [...analyzeSecurityStatic(dir), ...analyzeInterproceduralTaint(dir)];
 }
 
 const LIMITS = [
-"Precision and recall describe this pinned corpus, not a random sample of the world. One or two repositories are not a population estimate.",
+"Precision and recall describe this pinned corpus, not a random sample of the world. Three small repositories are not a population estimate.",
 "Labels are human-adjudicated against the pinned commit and are not derived from the scanner output.",
 "A label matches only a finding category inside its line window. Findings outside the window or outside the scope are never counted as detected.",
 "Static findings are indicated leads, not exploit proof. The external benchmark does not run the applications.",

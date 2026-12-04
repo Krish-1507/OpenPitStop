@@ -399,11 +399,16 @@ artifacts and adapters rather than copying them.
   recognized source language has lexical coverage only: literals, hardcoded URLs/paths,
   repeated magic numbers and long lines. No other language is parsed semantically.
 - Security is static. The audit score comes from pattern and structure rules; the
- scanner additionally runs a bounded JavaScript/TypeScript taint pass that follows
- request values across local variables, arguments, return values and direct relative
- imports. It does not model dynamic dispatch, does not use a TypeScript type checker,
- and never runs the application. It is not a penetration test or a
-  dependency audit.
+  scanner additionally runs two bounded JavaScript/TypeScript taint passes. The first
+  follows request values by name and import across local variables, arguments, return
+  values and direct relative imports. The second uses the TypeScript checker to resolve
+  declared parameter types, local helpers and symbols, so a renamed `httpReq: Request`
+  is still a source and a helper imported through a re-export still resolves. Both are
+  bounded (240 files for the Babel pass, 180 for the checker pass), neither models
+  dynamic dispatch, dependency injection, string-built names, `eval`, framework
+  property models or cross-language flows, and the checker pass reads types but does
+  not prove that runtime validation happened. Neither runs the application. This is not
+  a penetration test or a dependency audit.
 - Severity is an impact estimate for the pattern, not a CVSS score and not a probability.
 - The score is not a certification and is not comparable across different repositories,
   scopes or file budgets without reading coverage.
