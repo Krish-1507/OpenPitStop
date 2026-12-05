@@ -3,6 +3,7 @@ dist
 coverage
 .pitstop
 PITSTOP_REPORT.md
+PITSTOP_REPORT.sarif
 PITSTOP_BADGE.svg
 PITSTOP_BADGE.json
 PITSTOP_CARD.html

@@ -247,9 +247,9 @@ export function buildSarif(repo: string, model: ReportModel, opts: SarifOptions 
         existingRule.rule.defaultConfiguration.level = resultLevel;
       }
       existingRule.rule.properties["security-severity"] = Math.max(
-        existingRule.rule.properties["security-severity"] ?? 0,
+        Number(existingRule.rule.properties["security-severity"] ?? 0),
         SEV_NUM[finding.severity] ?? 0,
-      );
+      ).toFixed(1);
     } else {
       const rule = {
         id: ruleId,
@@ -273,7 +273,7 @@ export function buildSarif(repo: string, model: ReportModel, opts: SarifOptions 
           category: finding.category,
           cwe: cwe.id,
           owasp: cwe.owasp,
-          "security-severity": SEV_NUM[finding.severity] ?? 0,
+          "security-severity": (SEV_NUM[finding.severity] ?? 0).toFixed(1),
           precision: finding.confidence === "proven" ? "very-high" : finding.confidence === "indicated" ? "medium" : "low",
         },
       };
@@ -320,7 +320,7 @@ export function buildSarif(repo: string, model: ReportModel, opts: SarifOptions 
         category: finding.category,
         cwe: cwe.id,
         owasp: cwe.owasp,
-        "security-severity": SEV_NUM[finding.severity] ?? 0,
+        "security-severity": (SEV_NUM[finding.severity] ?? 0).toFixed(1),
         suppressed: Boolean(suppression),
         suppressionKind: suppression?.kind,
         ...(finding.risk

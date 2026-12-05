@@ -51,7 +51,7 @@ each run.
 | `inline-jwt-secret` | vulnerable | node | detected | authentication |
 | `known-miss-sql-in-helper` | known-miss | node | as-documented | none |
 | `known-miss-ssrf-via-variable` | known-miss | node | as-documented | none |
-| `password-bcrypt-compare` | fixed | node | clean | authentication |
+| `password-bcrypt-compare` | fixed | node | noisy | authentication |
 | `password-cleartext-compare` | vulnerable | node | detected | authentication |
 | `python-command-injection` | vulnerable | python | detected | command-injection |
 | `python-command-injection-fixed` | fixed | python | clean | none |
@@ -70,7 +70,7 @@ each run.
 | `admin-route-unguarded` | `admin-route-guarded` | discriminating |
 | `command-injection-exec` | `command-injection-execfile` | discriminating |
 | `inline-jwt-secret` | `env-jwt-secret` | discriminating |
-| `password-cleartext-compare` | `password-bcrypt-compare` | discriminating |
+| `password-cleartext-compare` | `password-bcrypt-compare` | fixed-noisy |
 | `python-command-injection` | `python-command-injection-fixed` | discriminating |
 | `sql-injection-concat` | `sql-injection-parameterized` | discriminating |
 | `ssrf-unvalidated-fetch` | `ssrf-allowlisted-fetch` | discriminating |
@@ -78,8 +78,10 @@ each run.
 
 A pair is discriminating when the vulnerable fixture is detected and its fixed twin produces
 no finding for the same defect at the same file. The fixed twin may still produce a related
-finding — `password-bcrypt-compare` does, for the missing rate limiter — and that finding is
-shown under `noise` instead of being scored, because the paired defect is gone.
+finding: `password-bcrypt-compare` does, for the missing rate limiter. The benchmark counts
+that scoped finding as a false positive rather than hiding it, because precision asks whether
+the reported line is the labelled defect. The rate-limiter concern is real; it is simply not
+the paired defect, so the pair is recorded as `fixed-noisy` and not as a clean pass.
 
 ## Documented limits
 
@@ -93,6 +95,12 @@ shown under `noise` instead of being scored, because the paired defect is gone.
 
 Both are real defects a reviewer must still catch. They are recorded so the gap is visible,
 and `newly-detected` would mean the fixture is now stale, not that the benchmark passed.
+
+`pitstop bench` calls the pattern rules only. The interprocedural and checker-aware
+dataflow passes shipped in 1.14.0 and 1.15.0 do cross function boundaries, and both known
+misses are dataflow misses, so a fixture here describes the rule stage rather than the
+whole scanner. The dataflow passes are measured separately, against third-party code,
+below.
 
 ### Known false positive (precision the numbers do not claim)
 
@@ -121,14 +129,51 @@ and `newly-detected` would mean the fixture is now stale, not that the benchmark
 - Every ratio names its denominator: precision is detected findings over detected plus
   false-positive claims; recall is detected over detected plus missed expected findings.
 
-## What 100% means here, and what it does not
+## What these numbers mean, and what they do not
 
-100% precision and recall mean the shipped check still matches the canonical examples it
-documents, on a set that was chosen to describe those examples. The set is curated and small;
-it is not a sample of real repositories, and it cannot estimate field precision or recall.
-The honest signals are the shape of the set and the published gaps: 8 paired defects across
-two stacks, 2 recorded misses where taint crosses a hop, 1 recorded false positive where a
-mitigation is unmodelled, and 1 stack reported as not measured.
+Perfect scores on the external set mean the shipped check still matches the canonical examples
+it documents, on a set that was chosen to describe those examples. The local fixture set
+currently reports **8/9 precision (88.9%) and 8/8 recall**: the fixed bcrypt fixture still
+triggers the missing-rate-limiter heuristic, and that scoped finding is counted as a false
+positive rather than suppressed. Both sets are curated and small; neither is a sample of real
+repositories, and neither can estimate field precision or recall. The honest signals are the
+shape of the sets and the published gaps: 8 paired defects across two stacks, 2 recorded
+misses where taint crosses a hop, 1 recorded false positive where a mitigation is unmodelled,
+and 1 stack reported as not measured.
+
+## External pinned corpus
+
+Fixtures written by this project can only show that the rules still match their own
+examples. `pitstop bench-external` measures the scanner against **other people's code**,
+pinned to a commit, with labels adjudicated by reading that code and its own
+vulnerability tutorials before the scanner ran.
+
+| Repository | Commit | Labels | Detected | Precision | Recall |
+|---|---|---|---|---|---|
+| [OWASP NodeGoat](https://github.com/OWASP/NodeGoat) | `c5cb68a` | 3 | 3 | 100% | 100% |
+| [Snyk Goof](https://github.com/snyk/goof) | `add14ba` | 3 | 3 | 100% | 100% |
+| [Damn Small Vulnerable Web](https://github.com/stamparm/DSVW) | `9ca3c9a` | 6 | 6 | 100% | 100% |
+| **Combined** | | **12** | **12** | **100%** | **100%** |
+
+Every scoped finding on all three repositories falls inside a labelled line window: there are
+no reported false positives in the measured scope. The same run with `--no-taint`, which
+switches the interprocedural pass off, detects 10 of 12 labels (100% precision, 83.3% recall).
+The two labels the rules alone miss are the cross-function flows — NodeGoat's `needle.get`
+SSRF and Goof's `redirectPage` open redirect — so the ablation says what the dataflow pass
+adds and what it costs (nothing, on this corpus). DSVW is a small, direct Python application;
+all six of its labels are pattern-rule findings, which is coverage of the Python rules but not
+of the TypeScript-checker pass.
+
+```bash
+npm run bench:external          # clone/update pinned checkouts, measure, report
+npm run bench:external:strict   # exit 1 on any missed label or unmatched finding
+```
+
+What these numbers do not mean: twelve labels on three applications are a case study, not an
+estimate of field precision or recall. They say nothing about the Go, Ruby, PHP, Java or C#
+scanners, which have no external corpus, and one small Python application is not evidence that
+the Python rules generalize. And a static finding is a lead — the applications are never
+started, so no label is proven exploitable here and no missed label is proven safe.
 
 ## Reproduce and gate
 

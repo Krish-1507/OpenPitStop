@@ -214,7 +214,7 @@ export function findRoutes(repo: string): PenRoute[] {
 }
 
 /* ------------------------------------------------------------------ */
-/* 3. Config hygiene + taint heuristics                                */
+/* 3. Config hygiene + source-to-sink pattern heuristics                                */
 /* ------------------------------------------------------------------ */
 
 interface StaticRule {

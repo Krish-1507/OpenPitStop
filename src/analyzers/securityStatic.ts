@@ -151,6 +151,14 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
       "SQL built with f-strings or %-formatting — Python driver-level injection",
     fix: 'always pass parameters separately: cursor.execute("SELECT * FROM users WHERE id = ?", (id,)) — never f-strings',
   },
+  {
+    category: "sql-injection",
+    severity: "high",
+    re: /\b(?:cursor|conn|db)\.(?:execute|executemany)\s*\([^\n]{0,280}?(?:["'`]\s*\+|%\s*\(|\bf["'])[^\n]{0,280}?(?:params|request|req\b|args|form|query|input|user|password|comment|id\b)/g,
+    describe: () =>
+      "SQL assembled with concatenation or %-formatting around request data — Python driver-level injection",
+    fix: 'pass the query and its values separately: cursor.execute("INSERT INTO comments VALUES (?, ?)", (comment, now)) — never build SQL with + or %',
+  },
 
   /* --------------------- Command injection --------------------- */
   {
@@ -737,6 +745,19 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
   },
 ];
 
+/** First concrete source location for a repo-level finding, so reports never
+ * point at `undefined:undefined`. */
+function firstLocation(repo: string, re: RegExp): { file: string; line: number } | null {
+  for (const file of walkTextFiles(repo)) {
+    const content = readText(file);
+    if (!content) continue;
+    re.lastIndex = 0;
+    const m = re.exec(content);
+    if (m) return { file: path.relative(repo, file), line: lineOf(content, m.index) };
+  }
+  return null;
+}
+
 /**
  * Repo-level findings that only make sense over the whole tree (e.g. "no
  * rate limiter anywhere"). Cheap to compute, always honest about being
@@ -750,6 +771,10 @@ export function analyzeSecurityRepoLevel(repo: string): ScanIssue[] {
     if (content) text.push(content);
   }
   const all = text.join("\n");
+  const passwordAnchor =
+    firstLocation(repo, /(?:cursor|conn|db)\.(?:execute|executemany)\s*\([^\n]{0,500}?\+[^\n]{0,500}?password/i) ??
+    firstLocation(repo, /\b(?:password|passwd|pwd)\b/i);
+  const routeAnchor = firstLocation(repo, /\b(?:app|router)\.(?:post|put|delete|patch)\s*\(/);
 
   const hasAuthFlow =
     /\b(?:login|signup|register|signin|sign_in|createAccount|forgotPassword|resetPassword|otp)\b/i.test(all);
@@ -764,6 +789,8 @@ export function analyzeSecurityRepoLevel(repo: string): ScanIssue[] {
       type: "code",
       category: "authentication",
       severity: "medium",
+      file: passwordAnchor?.file,
+      line: passwordAnchor?.line,
       description:
         "[indicated] auth + password flow present, but no bcrypt/argon2/scrypt/pbkdf2 anywhere — passwords are handled without a key-derivation function",
       fix: "hash on write, compare on read: bcrypt.hash(password, 12) / bcrypt.compare(input, stored)",
@@ -778,6 +805,8 @@ export function analyzeSecurityRepoLevel(repo: string): ScanIssue[] {
       type: "code",
       category: "authentication",
       severity: "low",
+      file: passwordAnchor?.file,
+      line: passwordAnchor?.line,
       description:
         "[indicated] auth endpoints present but no rate limiter appears anywhere — credential stuffing and OTP brute-force are wide open",
       fix: "express-rate-limit on every auth endpoint: 5 req/min per IP+user on /login, /otp, /reset",
@@ -792,6 +821,8 @@ export function analyzeSecurityRepoLevel(repo: string): ScanIssue[] {
       type: "code",
       category: "csrf",
       severity: "medium",
+      file: routeAnchor?.file,
+      line: routeAnchor?.line,
       description:
         "[indicated] cookie-based sessions with state-changing routes and no CSRF token anywhere — a victim's browser can be tricked into POSTing",
       fix: "add a CSRF token to every state-changing request: csrf-sync middleware, token in a form header, verify on POST/PUT/DELETE",
@@ -946,9 +977,14 @@ export function analyzeSecurityStatic(repo: string): ScanIssue[] {
     const prevLine = content.slice(prevStart, lineStart - 1).trim();
     if (/\b(?:describe|fix|title|re)\s*:/.test(prevLine)) return;
     // Same-line adjacency false positive: `something.exec(fn) + \`…${…}\`` —
-    // a closing paren BEFORE the interpolated/concatenated part means the
-    // danger isn't the SQL/shell call on this line.
-    if (/\)[\s\S]{0,200}?(?:\$\{|["'`]\s*\+)/.test(m[0])) return;
+    // a closing paren BEFORE the first string literal means the sink call has
+    // already ended and the concatenation happens outside it. A closing paren
+    // AFTER the literal is a nested argument call inside the sink, not this.
+    const adjacency = /\)[\s\S]{0,200}?(?:\$\{|["'`]\s*\+)/.exec(m[0]);
+    if (adjacency) {
+      const firstQuote = m[0].search(/["'`]/);
+      if (firstQuote === -1 || adjacency.index < firstQuote) return;
+    }
 
     const rel = path.relative(repo, file);
     const line = lineOf(content, m.index);

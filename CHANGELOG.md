@@ -2,9 +2,125 @@
 
 All notable changes to this project are documented here.
 
-## [1.13.0] - 2026-12-01
+## [1.15.0] - 2026-12-05
+
+### Added
+
+- **TypeScript-checker-aware taint.** A second bounded dataflow pass
+  (`src/analyzers/typeAwareTaint.ts`) uses the TypeScript compiler API to resolve
+  the declared type behind each parameter and the symbol behind each call. A
+  request value renamed to `httpReq: Request` is still a source, a helper
+  imported through a re-export still resolves, and explicit numeric coercion
+  (`Number`, `parseInt`, arithmetic) is tracked so a coerced value is not
+  reported at SQL, command, path or redirect sinks. It shares one sink registry
+  with the Babel pass (`src/analyzers/securitySinks.ts`). Bounded to 180 files,
+  optional when `typescript` is unavailable, and every finding stays
+  `[indicated]`; it still does not model dynamic dispatch, DI containers, eval,
+  framework/database property models or cross-language flows.
+- **Python external corpus.** `bench/external/corpus.json` now pins
+  `stamparm/DSVW` at `9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908` with six
+  human-adjudicated labels (four SQL injection, one command injection, one
+  plaintext-credential authentication finding, one data exposure — the three
+  line-61 labels share the login query). Combined corpus v1: three applications,
+  twelve labels, 12/12 detected, 0 scoped false positives; rules-only ablation
+  10/12 (83.3% recall). This is still a case study, not a field estimate and not
+  a claim about Go, Ruby, PHP, Java or C#.
+- **Python concatenated SQL rule.** Catches `cursor.execute` calls that build SQL
+  with `+` or `%` around request values, closing the DSVW login-label miss. The
+  unrelated `tests/fixture.py` example stays outside the measured scope.
+- **Remote release attestation.** The release workflow builds and packs the exact
+  tarball, attests it with `actions/attest-build-provenance@v2`, verifies the
+  remote attestation with `gh attestation verify`, then publishes that tarball
+  with provenance. It logs the SHA-256 to the workflow summary and skips an
+  already-published version. This attests the published artifact at the tag; it
+  is not a signature over arbitrary local gate seals.
+
+### Changed
+
+- Repo-level authentication and CSRF findings now point at the concrete source
+  location that triggered them instead of `undefined:undefined`.
+- `npm` publishing now takes the attested tarball rather than re-packing at
+  publish time.
 
 ### Fixed
+
+- `gate --require-signature` reports a forged signature as `CHEAT` (exit 2)
+  instead of `FAILED`; `share` and `honesty` no longer present an invalid
+  signature as signed.
+- PR CI scans before generating SARIF, so the uploaded report is not empty,
+  and it skips the comment step when a fork PR has no write token.
+- `pitstop ci` removes its temporary base snapshot on every failure path.
+- Exported arrow and `const` functions are registered once by the taint pass,
+  and the new analyzer/benchmark/evidence files keep normal indentation.
+
+### Limits still stated
+
+- Twelve labels on three small applications are not a field study. The TypeScript
+  checker resolves types and symbols but does not prove runtime validation, and
+  the Python corpus exercises one small application, not the language.
+- Gate evidence seals remain Ed25519-signed local evidence. GitHub build
+  provenance covers the npm tarball; it does not attest gate seals for arbitrary
+  commits.
+
+## [1.14.0] - 2026-12-03
+
+### Added
+
+- **Interprocedural taint for JavaScript/TypeScript.** A new bounded AST
+  dataflow pass (`src/analyzers/interproceduralTaint.ts`) follows values from
+  request sources (`req`/`request`/`ctx`) through local variables, destructuring,
+  function arguments, return values and inline callbacks, across local helpers,
+  direct relative ESM imports and CommonJS `require`s, until they reach an open
+  redirect, SSRF, command or filesystem sink. It is not type-aware and does not
+  model dynamic dispatch; every finding stays `[indicated]`. On the pinned
+  external corpus it adds the two labels the pattern rules miss (NodeGoat SSRF,
+  Goof open redirect) with no new false positives.
+- **External pinned-repository benchmark** — `pitstop bench-external` (also
+  `npm run bench:external`). Pins third-party vulnerable applications to exact
+  commits, adjudicates labels by reading the source, and reports measured
+  precision and recall with an explicit `--no-taint` ablation. The report
+  records which engines produced the numbers. Corpus v1: NodeGoat and Snyk Goof,
+  6 labels, 6 detected, 0 false positives; the rules alone detect 4 of 6.
+- **Ed25519 evidence signing** — `pitstop evidence-keygen` writes a local
+  key pair; seals are signed over their canonical metadata and
+  `pitstop check-evidence` reports `verified` / `invalid` / `unverifiable` /
+  `absent` against a pinned public key. `pitstop gate --require-signature`
+  fails closed: an invalid signature is `CHEAT` (exit 2), a missing or
+  unverifiable one is `FAILED` (exit 1).
+- **Go and Rust dependency graphs** — module imports for Go and `mod`/`#[path]`/
+  `use crate::`/`super::`/`self::` for Rust, with the same cycle and fan-in
+  reporting as the JS/TS/Python graphs.
+
+### Changed
+
+- `docs/languages.md`, `docs/benchmark.md`, `docs/audit.md` and
+  `bench/external/README.md` state exactly what the dataflow pass covers and what
+  it does not, including that the fixtures in `pitstop bench` exercise the rule
+  stage only.
+
+## [1.13.0] - 2026-12-01
+
+### Added
+
+- A tag-driven release workflow now verifies that the tag, `package.json`,
+  `package-lock.json` and `CHANGELOG.md` agree, runs typecheck and the full
+  suite, publishes to npm with provenance and only then creates the GitHub
+  Release. Re-running a failed release skips an already-published version, so
+  the GitHub Release step can be retried safely. The publish credential lives
+  in the protected `npm` environment; see `docs/release-controls.md`.
+- `pitstop --help` starts with a short "Start here / Verify a change /
+  Integrate" map instead of an undifferentiated wall of commands.
+
+### Changed
+
+- Pull-request CI now exports the sealed scan as SARIF and uploads it with
+  `github/codeql-action/upload-sarif`, so findings appear as code-scanning
+  alerts on the PR (same-repository branches only; fork tokens are read-only).
+- `scripts/release-check.mjs` and `npm run release:check -- vX.Y.Z` fail
+  closed on a tag/version/lockfile/changelog mismatch before npm is touched.
+
+### Fixed
+
 
 - The static JSX accessibility pass now uses Babel's JSX AST instead of a
   hand-written tag scanner. Comments, string literals and template literals

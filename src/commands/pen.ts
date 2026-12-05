@@ -156,7 +156,7 @@ export function penExitCode(result: PenResult): number {
 
 export const pen = new Command("pen")
   .description(
-    "Penetration test your own app: static heuristics (secrets, taint, config hygiene) plus a LIVE " +
+    "Penetration test your own app: static heuristics (secrets, source-to-sink patterns, config hygiene) plus a LIVE " +
       "dynamic attack phase — the app is booted under a network-interception sandbox and attacked. " +
       "Every finding carries its proof; `--fix` writes failing-then-passing regression tests and safe patches.",
   )

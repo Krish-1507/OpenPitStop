@@ -14,7 +14,7 @@ npm run build      # tsc → dist/  (the CLI runs from dist/, not src/)
 npm run dev        # tsx watch src/cli.ts — live-reloading entry point
 ```
 
-The CLI's own regression suite is `node:test` (301 tests, real filesystem + git
+The CLI's own regression suite is `node:test` (400+ tests, real filesystem + git
 fixtures): `npm test`. Verification is both automated and hands-on: `npm run build`,
 `npm test`, then run the real commands against a test repo (see [Testing](#testing)).
 
@@ -212,7 +212,7 @@ present in `pitstop ci` and the GitHub Action comment automatically.
 ## Testing
 
 ```bash
-npm test                              # 301 node:test regression tests (real fs + git fixtures)
+npm test                              # 400+ node:test regression tests (real fs + git fixtures)
 npm run typecheck                     # tsc --noEmit for src and test
 npm run build
 node dist/cli.js scan .              # scan this repo (a11y/perf will skip — that's correct)
@@ -239,6 +239,16 @@ For a full-loop test: run `node dist/cli.js demo`, `cd` into the printed temp di
 the slash-command steps by hand — `scan` → confirm → fix → `verify` → `memory add` →
 `scan` → `report`. The loop must reach `nothing left to fix, nothing broken.` with a
 `PITSTOP_REPORT.md` written.
+
+## Releasing
+
+Version tags are the release authority. Bump with `npm version patch|minor|major`,
+push the commit and tag, and let the `Release` workflow verify the tag/version/changelog,
+run typecheck and the full suite, publish to npm with provenance, then create the GitHub
+Release. It requires the `NPM_TOKEN` repository secret and the protected `npm`
+environment; see [release controls](docs/release-controls.md#release-publishing-is-tag-gated-and-provenance-backed).
+Do not publish locally for a normal release: local publishes carry no CI provenance,
+tag check or environment approval.
 
 ## Opening a pull request
 

@@ -1,6 +1,6 @@
 # Execution, evidence and spending controls
 
-OpenPitStop 1.13.0 makes four controls part of normal execution.
+OpenPitStop 1.15.0 makes four controls part of normal execution.
 
 ## Candidate-bound evidence
 
@@ -23,8 +23,12 @@ own inputs cannot silently authorize the resulting state.
 Generated outputs and dependency directories follow the documented scan snapshot
 exclusions. Reinstalling tools/dependencies or changing remote services requires a
 fresh run: source identity does not attest to every external dependency or service.
-Digests are tamper-evident content checks, not authenticated signatures. An agent with
-write access can recompute a digest. Use protected CI for release authority.
+Digests are tamper-evident content checks, not authenticated signatures by themselves.
+An agent with write access can recompute a digest. Seals can additionally be signed with
+Ed25519 (`pitstop evidence-keygen`); `pitstop check-evidence` verifies a signature only
+against a pinned public key, and an invalid signature is always `CHEAT`. A signature
+proves the holder of that key sealed the bytes; it does not prove the seal describes a
+clean checkout or that the signer was authorised. Use protected CI for release authority.
 
 ## OS-isolated live security
 
@@ -115,6 +119,38 @@ credentials.
 The server can write scan and repro artifacts to `.pitstop/`, exactly like the equivalent
 CLI command. It is an interface, not a new authority: a client that can run `pitstop`
 could already run these commands.
+
+## Release publishing is tag-gated and provenance-backed
+
+A pushed version tag is the only release authority. The `Release` workflow verifies that
+the tag, `package.json`, `package-lock.json` and `CHANGELOG.md` all describe the same
+version, runs typecheck and the full test suite, then builds and packs the exact tarball.
+Before publishing, the publish job signs that tarball with GitHub build provenance
+(`actions/attest-build-provenance@v2`), verifies the remote attestation with
+`gh attestation verify`, publishes the attested tarball with `--provenance`, and only
+then creates the GitHub Release. The job writes the tarball name and SHA-256 to the
+workflow summary. This is remote CI attestation of the published artifact at the tagged
+commit; it is not a signature over arbitrary local gate seals.
+
+```bash
+npm version patch   # or minor/major; creates the commit and vX.Y.Z tag
+git push --follow-tags
+```
+
+Publishing requires the repository secret `NPM_TOKEN` (an npm automation/granular token
+with publish access), the protected GitHub environment `npm`, and workflow permission
+`attestations: write` (already declared in `release.yml`). Configure required reviewers
+and restrict deployment tags in repository settings; the workflow itself cannot grant
+that protection. If the exact version already exists on npm, the publish step is skipped
+so a failed GitHub Release step can be retried without republishing. A tag that exists on
+npm but has no attestation cannot be retroactively attested by this workflow; re-run the
+fresh-version path only for a version that has never been published.
+
+Provenance uses GitHub OIDC (`id-token: write`) and binds the published tarball to
+this repository, workflow and commit. The npm credential is still a publish token, but
+it is read only inside the protected `npm` environment. A local `npm publish` remains
+possible for recovery, but it is not the release path: local publishes have no CI
+provenance, no tag check and no protected-environment approval.
 
 Sources: [Docker execution controls](https://docs.docker.com/engine/containers/run/),
 [Claude CLI budget semantics](https://code.claude.com/docs/en/cli-reference#flags).

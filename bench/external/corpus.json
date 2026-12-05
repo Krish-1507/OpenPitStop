@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "corpus": "openpitstop-external-v1",
+  "measuredAt": "2026-12-05",
+  "method": "Labels were adjudicated by reading the pinned source and the repository's own vulnerability tutorials, independently of OpenPitStop's output. The scanner reads the same tree in-process with no per-corpus tuning.",
+  "repos": [
+    {
+      "id": "owasp-nodegoat",
+      "title": "OWASP NodeGoat",
+      "url": "https://github.com/OWASP/NodeGoat",
+      "commit": "c5cb68a7084e4ae7dcc60e6a98768720a81841e8",
+      "license": "Apache-2.0",
+      "scope": [
+        "app/routes/contributions.js",
+        "app/routes/index.js",
+        "app/routes/research.js",
+        "app/routes/memos.js"
+      ],
+      "labels": [
+        {
+          "class": "code-injection",
+          "file": "app/routes/contributions.js",
+          "lines": [
+            32,
+            33,
+            34
+          ],
+          "categories": [
+            "input-validation",
+            "code-injection"
+          ],
+          "evidence": "NodeGoat's A1 tutorial and the source show eval() applied to req.body.preTax/afterTax/roth: user-controlled JavaScript execution."
+        },
+        {
+          "class": "open-redirect",
+          "file": "app/routes/index.js",
+          "lines": [
+            72
+          ],
+          "categories": [
+            "open-redirect"
+          ],
+          "evidence": "The handler passes req.query.url directly to res.redirect; the A10 tutorial documents unrestricted destination control."
+        },
+        {
+          "class": "ssrf",
+          "file": "app/routes/research.js",
+          "lines": [
+            15,
+            16
+          ],
+          "categories": [
+            "ssrf"
+          ],
+          "evidence": "req.query.url is concatenated into needle.get, so a caller can make the server fetch an arbitrary internal URL."
+        }
+      ],
+      "note": "Three adjudicated labels in four route files. The corpus is deliberately small; see the limits in the report."
+    },
+    {
+      "id": "snyk-goof",
+      "title": "Snyk Goof",
+      "url": "https://github.com/snyk/goof",
+      "commit": "add14ba59e98240d9e00a235dd7d42cd61ae9912",
+      "license": "Apache-2.0",
+      "scope": [
+        "routes/index.js"
+      ],
+      "labels": [
+        {
+          "class": "command-injection",
+          "file": "routes/index.js",
+          "lines": [
+            174
+          ],
+          "categories": [
+            "command-injection"
+          ],
+          "evidence": "README section 'Command execution': exec('identify ' + url) runs a shell command built from request-controlled URL data."
+        },
+        {
+          "class": "open-redirect",
+          "file": "routes/index.js",
+          "lines": [
+            29,
+            74
+          ],
+          "categories": [
+            "open-redirect"
+          ],
+          "evidence": "README section 'Open redirect': redirectPage is accepted from the request and passed to res.redirect without a same-origin check."
+        },
+        {
+          "class": "authentication",
+          "file": "routes/index.js",
+          "lines": [
+            339
+          ],
+          "categories": [
+            "authentication"
+          ],
+          "evidence": "README section 'NoSQL injection': Goof stores passwords in plaintext and compares the stored value directly to request input."
+        }
+      ],
+      "note": "Scope is routes/index.js only. Other known Goof defects in other files are outside this measured scope."
+    },
+    {
+      "id": "dsvw-python",
+      "title": "Damn Small Vulnerable Web (DSVW)",
+      "url": "https://github.com/stamparm/DSVW",
+      "commit": "9ca3c9acf3defa0a6148d40e5f5cebeb5dcbb908",
+      "license": "Unlicense",
+      "scope": [
+        "dsvw.py"
+      ],
+      "labels": [
+        {
+          "class": "sql-injection",
+          "file": "dsvw.py",
+          "lines": [
+            22
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "evidence": "The user lookup concatenates params['id'] into the SQL string passed to cursor.execute; the DSVW SQL injection tutorial documents this route."
+        },
+        {
+          "class": "command-injection",
+          "file": "dsvw.py",
+          "lines": [
+            31
+          ],
+          "categories": [
+            "command-injection"
+          ],
+          "evidence": "subprocess.run builds 'nslookup ' + params['domain'] with shell=True, so the domain is executed by the shell."
+        },
+        {
+          "class": "sql-injection",
+          "file": "dsvw.py",
+          "lines": [
+            42
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "evidence": "The comment insert formats params['comment'] directly into the SQL text with %-formatting."
+        },
+        {
+          "class": "sql-injection",
+          "file": "dsvw.py",
+          "lines": [
+            61
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "evidence": "The login query concatenates the username and password request values into the SQL text before cursor.execute."
+        },
+        {
+          "class": "data-exposure",
+          "file": "dsvw.py",
+          "lines": [
+            61
+          ],
+          "categories": [
+            "data-exposure"
+          ],
+          "evidence": "The login query selects every column with SELECT *, so password and any future sensitive column ship in the result row."
+        },
+        {
+          "class": "authentication",
+          "file": "dsvw.py",
+          "lines": [
+            61
+          ],
+          "categories": [
+            "authentication"
+          ],
+          "evidence": "The login route compares request input directly to the stored plaintext password and no key-derivation function exists in the repository."
+        }
+      ],
+      "note": "Scope is dsvw.py only; tests/fixture.py is an intentionally vulnerable example and is not counted."
+    }
+  ]
+}

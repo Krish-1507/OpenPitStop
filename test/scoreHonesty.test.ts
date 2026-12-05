@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { computeScore } from "../src/report/score.js";
 import { computeNext } from "../src/commands/next.js";
+import { evidenceStatusText } from "../src/commands/share.js";
+import { honestyVerdict } from "../src/commands/honesty.js";
+import type { EvidenceCheck } from "../src/evidence.js";
 import { renderScanMarkdown } from "../src/commands/scan.js";
 import type { ScanResult } from "../src/analyzers/types.js";
 
@@ -91,6 +94,42 @@ test("next: capped measurement gaps never print REPO FULLY FIXED", () => {
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
+});
+
+
+test("share/honesty: an invalid signature never presents as signed", () => {
+  const digest = "a".repeat(64);
+  const base = { status: "verified", digest } as EvidenceCheck;
+  assert.equal(evidenceStatusText({ ...base, signatureStatus: "invalid" }), "signature INVALID");
+  assert.equal(evidenceStatusText({ ...base, signatureStatus: "unverifiable" }), "signature unverified");
+  assert.equal(evidenceStatusText({ ...base, signatureStatus: "verified" }), `signed ${digest.slice(0, 8)}…`);
+  assert.equal(evidenceStatusText({ ...base, signatureStatus: "absent" }), "digest verified — unsigned");
+  assert.equal(evidenceStatusText({ status: "tampered", digest, signatureStatus: "invalid" }), "evidence TAMPERED");
+  assert.equal(evidenceStatusText(null), "evidence untracked");
+
+  const invalid = honestyVerdict({
+    evidence: "verified",
+    signatureStatus: "invalid",
+    latestVerify: null,
+    integrityChecks: 0,
+    integrityCatches: 0,
+    confirmedCheats: 0,
+    proofs: 0,
+  });
+  assert.equal(invalid.color, "red");
+  assert.match(invalid.label, /signature invalid/i);
+
+  const unverified = honestyVerdict({
+    evidence: "verified",
+    signatureStatus: "unverifiable",
+    latestVerify: null,
+    integrityChecks: 0,
+    integrityCatches: 0,
+    confirmedCheats: 0,
+    proofs: 0,
+  });
+  assert.equal(unverified.color, "yellow");
+  assert.match(unverified.label, /unverified signature/i);
 });
 
 test("next: fully measured clean repo can still be fully fixed", () => {

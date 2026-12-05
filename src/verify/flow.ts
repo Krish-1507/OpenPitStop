@@ -164,6 +164,8 @@ export async function runFlow(opts: {
     blocked: outcome.blocked,
     integrityVerdict: outcome.missingBaseline ? "CLEAN" : outcome.integrity.verdict,
     evidenceStatus: outcome.evidence?.status ?? "missing",
+    evidenceSignatureStatus: outcome.evidence?.signatureStatus,
+    evidenceSignatureReason: outcome.evidence?.reason,
     risk: outcome.missingBaseline ? "Low" : outcome.risk,
     currentScore: outcome.missingBaseline ? 0 : outcome.currentScore.score,
     currentGrade: outcome.missingBaseline ? "F" : outcome.currentScore.grade,

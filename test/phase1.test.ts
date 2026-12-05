@@ -618,7 +618,7 @@ test("SARIF: stable fingerprints, confidence, rules and scoped suppressions", ()
     assert.equal(result.properties.suppressed, true);
     assert.match(result.suppressions[0].justification, /accepted-risk: reviewed, scheduled for removal/);
     assert.equal(result.locations[0].physicalLocation.artifactLocation.uri, "src/app.js");
-    assert.ok((result.properties["security-severity"] as number) > 0);
+    assert.match(result.properties["security-severity"] as string, /^\d+\.\d$/);
 
     const withoutSuppressed = buildSarif(repo, model, { includeSuppressed: false });
     assert.equal(withoutSuppressed.runs[0].results.length, 0);

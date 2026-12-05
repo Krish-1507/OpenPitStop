@@ -1,8 +1,8 @@
 # OpenPitStop: engineering assessment and product direction
 
-Reviewed **2026-12-01** against the 1.13.0 release, following the 1.12.0 review of
-2026-11-30, the 1.11.0 review of 2026-11-26, and the 1.10.0 review of 2026-09-25
-kept below. This is a code review and primary-source
+Reviewed **2026-12-05** against the 1.15.0 release, following the 1.14.0 review of
+2026-12-03, the 1.13.0 review of 2026-12-01, the 1.12.0 review of 2026-11-30, the
+1.11.0 review of 2026-11-26, and the 1.10.0 review of 2026-09-25 kept below. This is a code review and primary-source
 capability comparison, not a head-to-head detection benchmark. No production application
 was attacked during the review.
 
@@ -18,6 +18,24 @@ The strongest promise is **“make every change reviewable and every verdict exp
 not testable promises. Detection coverage, execution boundaries and evidence freshness are
 where the project should earn trust. More command names or stronger adjectives will not
 substitute for those guarantees.
+
+## What 1.15.0 changes
+
+This release keeps the four controls 1.14.0 added and closes the two depth gaps the
+2026-12-03 review named: the JavaScript/TypeScript taint pass is now checker-aware, and
+the external corpus includes a pinned Python application. The release tarball is now
+attested by GitHub Actions and verified before publish. It still does not make the
+analyzer semantically complete.
+
+| Area | Shipped | Evidence and limits |
+|---|---|---|
+| Interprocedural taint | Two bounded JavaScript/TypeScript passes. The Babel pass propagates request-derived values by name/import through locals, arguments, returns, inline callbacks, local helpers, direct relative imports and CommonJS requires. The TypeScript-checker pass resolves declared parameter types and symbols across files, so a renamed `httpReq: Request` is a source and a re-exported helper resolves; it propagates through locals, assignments, arguments and returns to redirect, SSRF, command and filesystem sinks. | The checker pass is bounded to 180 files and is optional when `typescript` is unavailable; the Babel pass is bounded to 240. Neither models dynamic dispatch, DI containers, string-built names, eval, framework/database property models or cross-language flows. A resolved type is not runtime validation, and every finding stays `[indicated]`. |
+| External measurement | `pitstop bench-external` pins third-party commits, adjudicates labels by reading source and the repository's own tutorials, and reports precision/recall with denominators | Corpus v1 is three applications (two JavaScript, one Python) and twelve labels: 12/12 detected, 0 scoped false positives. The rules alone detect 10/12; the two misses are exactly the cross-function JavaScript flows. This is a case study, not a field estimate. |
+| Signed evidence | Ed25519 signatures over canonical seal metadata; `evidence-keygen`, verification against a pinned public key, and `gate --require-signature` | A signature authenticates the key holder and the bytes; it does not prove the checkout was clean or the signer authorised. An invalid signature is always `CHEAT`, a missing/unverifiable one is `FAILED` under the requirement. |
+| Graph breadth | Go module imports resolve same-module directories and ignore stdlib/third-party; Rust graphs resolve `mod`, `#[path]`, `use crate::`, `super::` and `self::` with cycles | Module/file graphs, not call graphs. Other languages still have no dependency graph and are reported skipped. |
+
+The full suite passed **434 tests** on Windows and Linux, with typecheck, build,
+`release:check` and the pinned external run.
 
 ## What 1.13.0 changes
 
@@ -43,10 +61,10 @@ remaining authority, execution and coverage gaps.
 | Area | Shipped | Evidence and limits |
 |---|---|---|
 | First run | Bare `pitstop` detects the project and installed agents, previews every file it would write and asks before writing; `check quick\|deep\|ship` answers "which command do I run?" | Non-interactive runs print status and exit without writing; existing user files are left alone; `install --rollback` restores generated files. |
-| Language support | `pitstop languages` publishes four support levels and the exact parser per language; `map` and `impact` consume the same matrix | Structural JS/TS parsing, Python via the standard `ast` module, and 12 tree-sitter grammars when installed. Dependency graphs remain JS/TS/Python-only. |
+| Language support | `pitstop languages` publishes four support levels and the exact parser per language; `map` and `impact` consume the same matrix | Structural JS/TS parsing, Python via the standard `ast` module, and 12 tree-sitter grammars when installed. Dependency graphs were JS/TS/Python-only until 1.14.0 added Go and Rust. |
 | Change impact | `impact` walks the reverse import graph from a diff; `plan` seals the impact it was written against | Import-graph evidence only. Dynamic dispatch, reflection and undeclared path aliases stay invisible. |
 | MCP | `pitstop mcp` exposes six tools over stdio JSON-RPC: understand, map, scan, release gate, reproduce and bench | The agent cannot author a verdict: `pitstop_release_gate` computes it locally and defaults to strict, where only `VERIFIED` passes. The server has no network listener. |
-| Benchmark | `pitstop bench` scores 22 committed fixtures: 8/8 expected findings detected across 8 vulnerable/fixed pairs, 100% precision and recall, with two documented misses, one documented false positive and one skipped stack | Curated canonical examples, not a field sample. The 100% is not a general accuracy claim. |
+| Benchmark | `pitstop bench` scores 22 committed fixtures: 8/8 expected findings detected across 8 vulnerable/fixed pairs, 8/9 precision (88.9%) and 8/8 recall, with two documented misses, one documented false positive and one skipped stack | Curated canonical examples, not a field sample. The 88.9% describes one known rate-limiter finding on a fixed fixture and is not a general accuracy claim. |
 | Security depth | Infrastructure, dependency-hygiene and business-logic passes in `scan`; static risk/reachability triage; scoped, expiring `suppress` | Pattern-based and `indicated`. CodeQL, Trivy and Checkov execution is still not wired. |
 
 ## How the implementation works
@@ -180,7 +198,8 @@ README. GitHub attention is an outcome to earn; it cannot be guaranteed by copyw
 | Isolated security runner | Delivered (1.10.0) | Bypass fixtures cannot reach external network or host secrets; incomplete containment produces no clean verdict |
 | Finding-specific proof | Partial | Repro fails for the intended bug, stays identical, passes after the fix and fails again after a deliberate revert; coverage is still limited to findings with a generator |
 | Bounded agent work | Partial | Hard total-call/time/context caps; unchanged failure stops the loop; actual provider usage is labeled separately |
-| Public benchmark | Delivered (1.11.0) | Reproducible vulnerable/fixed/benign fixtures, published limitations and per-stack results: 22 fixtures, 8/8 detected, 100% precision/recall, documented misses and one skipped stack |
+| Public benchmark | Delivered (1.11.0), extended (1.15.0) | Reproducible vulnerable/fixed/benign fixtures with documented misses and one skipped stack (22 fixtures, 8/8 detected, 8/9 precision), plus a pinned external corpus measured end to end: three applications, twelve adjudicated labels, 12/12 detected, rules-only ablation 10/12 |
+| Semantic depth | Partial (1.15.0) | Bounded interprocedural JavaScript/TypeScript taint plus a bounded TypeScript-checker pass with resolved symbols/types; still no dynamic dispatch, no cross-language flow and no equivalent for other languages |
 | Stable release | Delivered (1.11.0) | Full tests, typecheck, build, packaged CLI smoke tests and verified installation instructions on supported systems |
-| Independent authority | Open | Signed attestations or a verifier outside the editing agent's write access; SHA-256 digests are tamper-evident, not authenticated |
+| Independent authority | Partial (1.15.0) | Ed25519 seal signatures verified against a pinned key, `gate --require-signature` fails closed, and the publish job attests the exact tarball with GitHub build provenance before `gh attestation verify` releases it to npm. Still open: gate seals themselves are not remotely attested, and there is no verifier outside the editing agent's write access — a key held next to the agent proves authorship, not independence |
 | Editor and execution coverage | Open | VS Code diagnostics, CodeQL/Trivy/Checkov execution and a diff-scoped review tool are not shipped |

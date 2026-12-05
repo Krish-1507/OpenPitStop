@@ -136,34 +136,40 @@ async function analyzeDir(dir: string): Promise<ScanResult> {
  */
 function fetchBaseSnapshot(repo: string, baseRef: string): string | null {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-ci-base-"));
-  const fetch = safeExec("git", ["fetch", "--depth=1", "origin", baseRef], repo, 180000);
-  if (fetch.code !== 0) {
-    console.error(
-      `[pitstop ci] could not fetch origin/${baseRef}: ${fetch.stderr.trim() || fetch.stdout.trim()}`,
-    );
-    return null;
+  let keep = false;
+  try {
+    const fetch = safeExec("git", ["fetch", "--depth=1", "origin", baseRef], repo, 180000);
+    if (fetch.code !== 0) {
+      console.error(
+        `[pitstop ci] could not fetch origin/${baseRef}: ${fetch.stderr.trim() || fetch.stdout.trim()}`,
+      );
+      return null;
+    }
+    const rev = safeExec("git", ["rev-parse", `origin/${baseRef}`], repo, 30000);
+    const commit = rev.stdout.trim();
+    if (!commit) {
+      console.error(`[pitstop ci] could not resolve origin/${baseRef}`);
+      return null;
+    }
+    const init = safeExec("git", ["init", "-q"], tmp, 30000);
+    if (init.code !== 0) return null;
+    // Fetch the exact base commit from the local repo (local transport can fetch
+    // an arbitrary object id), then check it out detached — a pure-git snapshot.
+    const pull = safeExec("git", ["fetch", "--depth=1", repo, commit], tmp, 180000);
+    if (pull.code !== 0) {
+      console.error(
+        `[pitstop ci] could not extract base snapshot: ${pull.stderr.trim() || pull.stdout.trim()}`,
+      );
+      return null;
+    }
+    const co = safeExec("git", ["checkout", "-q", "FETCH_HEAD"], tmp, 60000);
+    if (co.code !== 0) {
+      console.error(`[pitstop ci] could not check out base snapshot: ${co.stderr.trim()}`);
+      return null;
+    }
+    keep = true;
+    return tmp;
+  } finally {
+    if (!keep) fs.rmSync(tmp, { recursive: true, force: true });
   }
-  const rev = safeExec("git", ["rev-parse", `origin/${baseRef}`], repo, 30000);
-  const commit = rev.stdout.trim();
-  if (!commit) {
-    console.error(`[pitstop ci] could not resolve origin/${baseRef}`);
-    return null;
-  }
-  const init = safeExec("git", ["init", "-q"], tmp, 30000);
-  if (init.code !== 0) return null;
-  // Fetch the exact base commit from the local repo (local transport can fetch
-  // an arbitrary object id), then check it out detached — a pure-git snapshot.
-  const pull = safeExec("git", ["fetch", "--depth=1", repo, commit], tmp, 180000);
-  if (pull.code !== 0) {
-    console.error(
-      `[pitstop ci] could not extract base snapshot: ${pull.stderr.trim() || pull.stdout.trim()}`,
-    );
-    return null;
-  }
-  const co = safeExec("git", ["checkout", "-q", "FETCH_HEAD"], tmp, 60000);
-  if (co.code !== 0) {
-    console.error(`[pitstop ci] could not check out base snapshot: ${co.stderr.trim()}`);
-    return null;
-  }
-  return tmp;
 }
