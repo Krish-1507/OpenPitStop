@@ -47,6 +47,10 @@ All notable changes to this project are documented here.
   `includeSuppressed` option for callers that explicitly want them.
 - The npm tarball now includes all linked documentation, including the review,
   policy-profile, MCP, repository-workflow and GitHub Action guides.
+- Release publishing now uses npm trusted publishing over GitHub OIDC instead of a
+  long-lived `NPM_TOKEN` secret. The publish job runs Node 24 with the current npm
+  CLI, requires the protected `npm` environment, and expects the trusted publisher
+  to be configured for `release.yml` on npmjs.com.
 
 ### Fixed
 

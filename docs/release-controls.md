@@ -137,19 +137,25 @@ npm version patch   # or minor/major; creates the commit and vX.Y.Z tag
 git push --follow-tags
 ```
 
-Publishing requires the repository secret `NPM_TOKEN` (an npm automation/granular token
-with publish access), the protected GitHub environment `npm`, and workflow permission
-`attestations: write` (already declared in `release.yml`). Configure required reviewers
-and restrict deployment tags in repository settings; the workflow itself cannot grant
-that protection. If the exact version already exists on npm, the publish step is skipped
-so a failed GitHub Release step can be retried without republishing. A tag that exists on
-npm but has no attestation cannot be retroactively attested by this workflow; re-run the
-fresh-version path only for a version that has never been published.
+Publishing uses npm trusted publishing over GitHub OIDC, so no `NPM_TOKEN` repository
+secret is stored or read. On npmjs.com, configure package **openpitstop** → Settings →
+Trusted publishing → GitHub Actions with user `Krish-1507`, repository `OpenPitStop`,
+workflow filename `release.yml`, and environment `npm`; allow direct `npm publish` (the
+default only allows staged publishing). A new trusted-publisher configuration must
+complete its first successful publish within two days or it expires.
+
+The workflow uses Node 24 and upgrades to the latest npm CLI because trusted publishing
+requires npm 11.5.1+ and Node 22.14+. It requires the protected GitHub environment `npm`
+(required reviewer and `v*` tag deployment policy) and permission `attestations: write`
+(already declared in `release.yml`). If the exact version already exists on npm, the
+publish step is skipped so a failed GitHub Release step can be retried without
+republishing. A tag that exists on npm but has no attestation cannot be retroactively
+attested by this workflow; re-run the fresh-version path only for a version that has
+never been published.
 
 Provenance uses GitHub OIDC (`id-token: write`) and binds the published tarball to
-this repository, workflow and commit. The npm credential is still a publish token, but
-it is read only inside the protected `npm` environment. A local `npm publish` remains
-possible for recovery, but it is not the release path: local publishes have no CI
+this repository, workflow and commit. A local `npm publish` remains possible only with
+a separate npm credential, but it is not the release path: local publishes have no CI
 provenance, no tag check and no protected-environment approval.
 
 Sources: [Docker execution controls](https://docs.docker.com/engine/containers/run/),

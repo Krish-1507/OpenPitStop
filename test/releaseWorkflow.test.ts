@@ -36,6 +36,13 @@ test("PR workflow does not let a fork token fail the comment step", () => {
   assert.match(comment, /continue-on-error: true/);
 });
 
+test("release workflow uses npm trusted publishing without a long-lived token", () => {
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /node-version: 24/);
+  assert.match(workflow, /npm install -g npm@latest/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|NODE_AUTH_TOKEN/);
+});
+
 test("release workflow still skips an already-published version", () => {
   assert.match(workflow, /already-published=true/);
   assert.match(workflow, /already-published != 'true'/);

@@ -244,9 +244,10 @@ the slash-command steps by hand — `scan` → confirm → fix → `verify` → 
 
 Version tags are the release authority. Bump with `npm version patch|minor|major`,
 push the commit and tag, and let the `Release` workflow verify the tag/version/changelog,
-run typecheck and the full suite, publish to npm with provenance, then create the GitHub
-Release. It requires the `NPM_TOKEN` repository secret and the protected `npm`
-environment; see [release controls](docs/release-controls.md#release-publishing-is-tag-gated-and-provenance-backed).
+run typecheck and the full suite, publish to npm through trusted publishing (OIDC) with
+provenance, then create the GitHub Release. It requires the protected `npm` environment
+and the npm trusted-publisher configuration for `release.yml`; no `NPM_TOKEN` secret is
+used. See [release controls](docs/release-controls.md#release-publishing-is-tag-gated-and-provenance-backed).
 Do not publish locally for a normal release: local publishes carry no CI provenance,
 tag check or environment approval.
 
