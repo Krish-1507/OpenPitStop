@@ -1,6 +1,6 @@
 # Real-world readiness
 
-Status: OpenPitStop **1.15.0**. This page is deliberately less flattering than the
+Status: OpenPitStop **1.16.0**. This page is deliberately less flattering than the
 README quickstart. It records what has been tested, what has not, and how to decide
 whether a result applies to your repository.
 
@@ -17,6 +17,11 @@ whether a result applies to your repository.
   checks remain visible instead of being counted as passes.
 - The optional CI gate (`--fail-on`, `--min-score`) fails on failed or errored checks and
   fails closed when no source file can be audited.
+- `pitstop review` writes a diff-scoped Markdown/JSON packet and distinguishes findings on
+  changed lines from findings elsewhere in changed files; it explicitly does not run tests,
+  build or verification and is not a merge gate.
+- `.pitstop/profile.json` is validated and auto-loaded by `scan` and `gate`; CLI flags
+  override it and invalid profiles fail before analysis.
 
 These are engineering checks. They are not an independent audit, a penetration test or
 evidence that a particular application is secure.
@@ -130,10 +135,10 @@ packaging consistency, not that users have adopted the tool.
 
 ## Product focus (feature-preserving ideas)
 
-[`docs/product-focus.md`](product-focus.md) lists additive packaging/workflow
-ideas — review packets, policy profiles, guided next actions, evidence timeline
-and MCP playbooks. None remove or weaken existing analyzers, proofs or gate
-semantics.
+[`docs/product-focus.md`](product-focus.md) records review packets and policy
+profiles as shipped in 1.16.0; guided next actions, evidence timeline and MCP
+playbooks remain additive ideas. None remove or weaken existing analyzers, proofs
+or gate semantics.
 
 ## What stronger evidence would look like
 

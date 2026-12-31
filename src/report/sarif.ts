@@ -3,9 +3,10 @@
  *
  * The export uses the standardized finding contract: stable finding ids and
  * content fingerprints, confidence, source tool, reachability, verification
- * state, CWE/OWASP references, and scoped suppressions. A dismissed finding is
- * still exported (with a SARIF suppression) so a reviewer can see what was
- * accepted and why, while GitHub does not count it as an active alert.
+ * state, CWE/OWASP references, and scoped suppressions. Active findings are
+ * exported by default. Dismissed findings are opt-in (`includeSuppressed`) with
+ * a SARIF suppression, because GitHub code scanning ignores external SARIF
+ * suppressions and would open alerts for findings the project already accepted.
  */
 
 import path from "node:path";
@@ -234,12 +235,12 @@ export interface SarifLog {
 }
 
 export interface SarifOptions {
-  /** Include dismissed findings with a SARIF suppression (default true). */
+  /** Include dismissed findings with a SARIF suppression (default false). */
   includeSuppressed?: boolean;
 }
 
 export function buildSarif(repo: string, model: ReportModel, opts: SarifOptions = {}): SarifLog {
-  const includeSuppressed = opts.includeSuppressed !== false;
+  const includeSuppressed = opts.includeSuppressed === true;
   const findings = collect(repo, model).filter((finding) => includeSuppressed || !finding.suppression);
   const ruleMap = new Map<string, { rule: any; index: number }>();
   const results: unknown[] = [];

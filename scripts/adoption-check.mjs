@@ -32,7 +32,7 @@ export function runAdoptionCheck({ root = path.resolve(here, ".."), runPack = tr
   check("bin pitstop", pkg.bin?.pitstop === "dist/cli.js", String(pkg.bin?.pitstop));
   check("bin openpitstop", pkg.bin?.openpitstop === "dist/cli.js", String(pkg.bin?.openpitstop));
   check("engines node >=22", String(pkg.engines?.node ?? "").includes(">=22"), String(pkg.engines?.node));
-  for (const field of ["dist", "README.md", "LICENSE", "docs/benchmark.md", "docs/real-world-readiness.md"]) {
+  for (const field of ["dist", "README.md", "LICENSE", "NOTICE", "docs/benchmark.md", "docs/real-world-readiness.md", "docs/review.md", "docs/policy-profile.md", "docs/mcp.md"]) {
     check(`files includes ${field}`, Array.isArray(pkg.files) && pkg.files.includes(field), "package.json files");
   }
 
@@ -76,7 +76,7 @@ export function runAdoptionCheck({ root = path.resolve(here, ".."), runPack = tr
         check("npm pack --dry-run JSON", false, error.message);
       }
       if (files.length) {
-        for (const required of ["dist/cli.js", "README.md", "LICENSE", "docs/benchmark.md", "docs/real-world-readiness.md"]) {
+        for (const required of ["dist/cli.js", "README.md", "LICENSE", "NOTICE", "docs/benchmark.md", "docs/real-world-readiness.md", "docs/review.md", "docs/policy-profile.md", "docs/mcp.md"]) {
           check(`tarball includes ${required}`, files.includes(required), "packed file list");
         }
         const forbidden = files.filter((f) => /^node_modules\/|^\.pitstop\/|(^|\/)\.env($|\.)|\.tmp$/.test(f));

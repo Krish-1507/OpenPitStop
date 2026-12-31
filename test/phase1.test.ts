@@ -562,7 +562,7 @@ test("check report: ship records the strict gate verdict and reasons", () => {
 // SARIF
 // ---------------------------------------------------------------------------
 
-test("SARIF: stable fingerprints, confidence, rules and scoped suppressions", () => {
+test("SARIF: stable fingerprints, confidence, rules and opt-in scoped suppressions", () => {
   const repo = tempDir("pitstop-sarif-");
   try {
     write(repo, "src/app.js", "el.innerHTML = req.body.name;\n");
@@ -594,7 +594,10 @@ test("SARIF: stable fingerprints, confidence, rules and scoped suppressions", ()
     scan.security.issues = [];
     const model = { repo, latestScan: scan } as ReportModel;
 
-    const sarif = buildSarif(repo, model);
+    const activeOnly = buildSarif(repo, model);
+    assert.equal(activeOnly.runs[0].results.length, 0);
+
+    const sarif = buildSarif(repo, model, { includeSuppressed: true });
     assert.equal(sarif.version, "2.1.0");
     assert.equal(sarif.runs[0].tool.driver.name, "OpenPitStop");
     assert.ok(sarif.runs[0].tool.driver.rules.length >= 1);
@@ -610,8 +613,8 @@ test("SARIF: stable fingerprints, confidence, rules and scoped suppressions", ()
     assert.equal(result.locations[0].physicalLocation.artifactLocation.uri, "src/app.js");
     assert.match(result.properties["security-severity"] as string, /^\d+\.\d$/);
 
-    const withoutSuppressed = buildSarif(repo, model, { includeSuppressed: false });
-    assert.equal(withoutSuppressed.runs[0].results.length, 0);
+    const explicitWithoutSuppressed = buildSarif(repo, model, { includeSuppressed: false });
+    assert.equal(explicitWithoutSuppressed.runs[0].results.length, 0);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

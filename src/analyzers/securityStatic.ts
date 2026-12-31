@@ -478,7 +478,7 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     re: /\b(?:req\.(?:body|query|params)|payload)\.(?:amount|price|total|quantity|fee|qty|subtotal|priceCents)\b/g,
     describe: () =>
       "money field read straight off the request without a Number/NaN/finite/range check — strings and negatives reach arithmetic and the ledger",
-    fix: 'validate money as integers of the smallest unit: const v = Number(req.body.amount); if (!Number.isSafeInteger(v) || v <= 0) return 400',
+    fix: 'validate money as integers of the smallest unit: const cents = parseMinorUnits(body); if (!Number.isSafeInteger(cents) || cents <= 0) return 400',
     accept: (m, content) => {
       // Already wrapped in a sanitizer (Number/parseInt/parseFloat)? The fix
       // is applied — don't re-flag the same field.

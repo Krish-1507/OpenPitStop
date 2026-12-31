@@ -1,9 +1,10 @@
 # OpenPitStop: engineering assessment and product direction
 
-Reviewed **2026-12-05** against the 1.15.0 release, following the 1.14.0 review of
-2026-12-03, the 1.13.0 review of 2026-12-01, the 1.12.0 review of 2026-11-30, the
-1.11.0 review of 2026-11-26, and the 1.10.0 review of 2026-09-25 kept below. This is a code review and primary-source
-capability comparison, not a head-to-head detection benchmark. No production application
+Reviewed **2026-12-31** against the 1.16.0 release, following the 1.15.0 review of
+2026-12-05, the 1.14.0 review of 2026-12-03, the 1.13.0 review of 2026-12-01, the
+1.12.0 review of 2026-11-30, the 1.11.0 review of 2026-11-26, and the 1.10.0 review
+of 2026-09-25 kept below. This is a code review and primary-source capability
+comparison, not a head-to-head detection benchmark. No production application
 was attacked during the review.
 
 ## The product worth building
@@ -18,6 +19,25 @@ The strongest promise is **“make every change reviewable and every verdict exp
 not testable promises. Detection coverage, execution boundaries and evidence freshness are
 where the project should earn trust. More command names or stronger adjectives will not
 substitute for those guarantees.
+
+## What 1.16.0 changes
+
+This release adds the diff-scoped review packet and checked-in policy profiles, widens
+pattern-based static coverage and test-path precision, and tightens audit precision. It
+does not change the `CHEAT`/`UNPROVEN` semantics or claim independent verification.
+
+| Area | Shipped | Evidence and limits |
+|---|---|---|
+| Review packet | `pitstop review [ref-or-repo]` compares the working tree, including untracked files, with a base ref; runs the quick baseline; separates findings on added/modified lines from other findings in changed files; writes `.pitstop/review-latest.md` and sealed `review-latest.json` | Diff attribution is file/line overlap, not dataflow or blame. It does not run tests, build, flakiness or verification, and is not a merge gate. Deterministic fixtures cover the report, evidence and command path. |
+| Policy profiles | `.pitstop/profile.json` is validated and auto-loaded by `pitstop gate` and `pitstop scan`; `--profile [path]` overrides the default; CLI flags win. Gate: `score`, `strict`, `require`, `requireSignature`. Scan: `failOn`, `minScore` | Local policy only. Invalid JSON, wrong types, out-of-range scores and unknown keys fail before analysis. Profiles configure thresholds; they do not hide findings, replace suppressions or add checks. |
+| Static security breadth | Added pattern rules for Rust, C/C++ (including headers), Go, Java/Kotlin and the broader supported extension set, with regressions for dynamic shell commands and unsafe C string functions | Pattern rules, not dataflow proof. Literal-only argv calls such as Rust `Command` with literal arguments, Go direct argv and Java literal-only `ProcessBuilder` shell arguments are intentionally not flagged; arbitrary wrappers can still bypass the rules. |
+| Test-path precision | Recognizes common JS/TS, Python, Go, Rust, C/C++, Java, Kotlin, C#, PHP and Ruby test naming conventions | Custom test layouts still need a recognized directory or naming convention. |
+| Audit precision and cleanup | Command-injection matching is line-scoped and ignores argv-safe `execFileSync`; cache/repro-id hashing is no longer reported as weak hashing; circular imports are reduced to 0; `drive` resolves binaries with `execFileSync` | These are analyzer/precision fixes, not proof that pattern scanning is semantically complete. |
+| Self-audit and SARIF | Fingerprint-scoped `.pitstop/suppressions.json` and `.pitstop/audit-suppress.json` entries with written reasons exclude intentional fixtures from the project's own score. `report --sarif` exports active findings by default; dismissed findings remain in reports/history but are opt-in for SARIF | Suppressions do not apply to other fingerprints or hide code changes from reviewers. SARIF exclusion is the default because GitHub code scanning ignores external SARIF suppressions and would open alerts for accepted findings. |
+| License and packaging | Relicensed from MIT to Apache-2.0 with a `NOTICE` file; linked docs now ship in the package tarball | Releases published before this change remain available under their original MIT terms. |
+
+The repository suite, typecheck, build and `adoption:check` pass locally on Windows;
+GitHub CI runs the same tests on Linux and Windows.
 
 ## What 1.15.0 changes
 
@@ -202,4 +222,4 @@ README. GitHub attention is an outcome to earn; it cannot be guaranteed by copyw
 | Semantic depth | Partial (1.15.0) | Bounded interprocedural JavaScript/TypeScript taint plus a bounded TypeScript-checker pass with resolved symbols/types; still no dynamic dispatch, no cross-language flow and no equivalent for other languages |
 | Stable release | Delivered (1.11.0) | Full tests, typecheck, build, packaged CLI smoke tests and verified installation instructions on supported systems |
 | Independent authority | Partial (1.15.0) | Ed25519 seal signatures verified against a pinned key, `gate --require-signature` fails closed, and the publish job attests the exact tarball with GitHub build provenance before `gh attestation verify` releases it to npm. Still open: gate seals themselves are not remotely attested, and there is no verifier outside the editing agent's write access — a key held next to the agent proves authorship, not independence |
-| Editor and execution coverage | Open | VS Code diagnostics, CodeQL/Trivy/Checkov execution and a diff-scoped review tool are not shipped |
+| Editor, execution and review coverage | Partial (1.16.0) | Diff-scoped review packets shipped (`pitstop review`); VS Code diagnostics and CodeQL/Trivy/Checkov execution are still not shipped |

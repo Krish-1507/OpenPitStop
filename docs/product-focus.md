@@ -5,36 +5,38 @@ evidence, impact, map, plan, MCP, install and update. The goal here is not to cu
 features. These are packaging and workflow investments that make the existing
 capabilities easier to discover, trust and act on.
 
-## 1. One review packet per change
+## Shipped in 1.16.0
 
-**Idea:** `pitstop packet` (or `pitstop review --packet`) writes one self-contained
-Markdown + JSON handoff for a diff or commit range: changed files, impact graph,
-affected routes and tests, check commands and results, pen findings with runtime
-proof status, evidence seal details, unresolved risks and the exact next command.
+### 1. One review packet per change
+
+**Shipped as `pitstop review`:** compares the working tree (including untracked
+files) against a base ref, runs the quick baseline, and writes a PR-ready
+`.pitstop/review-latest.md` plus sealed `review-latest.json`. Findings on added or
+modified lines are separated from changed-file findings, and the packet records
+checks, risk, limits and the evidence digest. It does not run tests, build,
+flakiness or the verification stack, and it is not itself a merge gate. See
+[review packets](review.md).
 
 **Why it preserves the feature set:** it is a read-only composition layer over
 existing analyzers and evidence; no detector is removed or weakened. It gives
 agents and reviewers one artifact instead of asking them to know every command.
 
-**First increment:** add a renderer that reads existing `.pitstop` evidence and a
-diff, with a `--json` twin. Reuse existing impact/plan data rather than building a
-new graph.
+### 2. Repository policy profiles
 
-## 2. Repository policy profiles
+**Shipped as `.pitstop/profile.json`:** validated and auto-loaded by `pitstop scan`
+and `pitstop gate`, with `--profile [path]` for an explicit path. Gate fields are
+`score`, `strict`, `require` and `requireSignature`; scan fields are `failOn` and
+`minScore`. CLI flags always win, and invalid JSON, wrong types, out-of-range
+scores or unknown keys fail before the expensive check runs. See
+[policy profiles](policy-profile.md).
 
-**Idea:** let a repo declare a small checked-in profile (`.pitstop/profile.json`)
-that selects thresholds, required layers, paths to exclude, signature
-requirements and severity gates for `ship`, `gate` and CI. Provide a `--profile`
-flag and a `pitstop profile validate` command.
+**Why it preserves the feature set:** profiles configure thresholds only; they do
+not hide findings, replace suppressions or weaken gate semantics. Every existing
+check remains available.
 
-**Why it preserves the feature set:** profiles are defaults, not a replacement for
-CLI flags; explicit flags still win. Every existing check remains available and
-the profile is sealed into evidence so gate decisions are reproducible.
+## Still open
 
-**First increment:** validate and apply profile defaults in `check ship` and
-`gate`, with an explicit error on unknown keys.
-
-## 3. Guided fix loop from existing proof
+### 3. Guided fix loop from existing proof
 
 **Idea:** turn existing static/dynamic/proof results into a ranked "next best
 action" view: one finding, the smallest safe patch or test, the command to verify
@@ -75,11 +77,9 @@ existing MCP stdio smoke.
 
 ## Suggested order
 
-1. Policy profiles (highest leverage for CI and teams; smallest new surface).
-2. Review packet (makes existing breadth understandable in one artifact).
-3. Guided fix loop / next action (turns findings into a workflow).
-4. Timeline (visibility into evidence history).
-5. MCP playbooks (distribution multiplier once the above exist).
+1. Guided fix loop / next action (turns findings into a workflow).
+2. Timeline (visibility into evidence history).
+3. MCP playbooks (distribution multiplier once the above exist).
 
 ## Non-goals
 

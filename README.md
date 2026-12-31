@@ -506,7 +506,7 @@ for inspection or manual installation. In a host that supports the installed com
 pitstop mcp          # stdio MCP server; the host agent calls the tools
 ```
 
-The server exposes `pitstop_understand`, `pitstop_map`, `pitstop_scan`,
+Pitstop MCP exposes `pitstop_understand`, `pitstop_map`, `pitstop_scan`,
 `pitstop_release_gate`, `pitstop_reproduce` and `pitstop_bench`. The gate reads sealed
 evidence, so an agent that claims a fix works still needs a verdict from OpenPitStop's own
 records; a missing or tampered baseline is never a pass. Only `.pitstop/` and a repro test
@@ -528,9 +528,10 @@ pitstop suppress --remove sup-1a2b3c4d
 
 A finding-specific dismissal is bound to the finding's code fingerprint. If the relevant
 code changes, the old dismissal stops applying and the finding is reconsidered. Expired
-dismissals stop applying too. Dismissed findings stay visible in scan history and reports,
-are excluded from active counts and the score, and are exported to SARIF as suppressed
-results with the reason. [First-run and trust controls](docs/first-run.md).
+dismissals stop applying too. Dismissed findings stay visible in scan history and reports
+and are excluded from active counts and the score, but they are not exported to SARIF by
+default so code scanning does not open alerts for findings the project already accepted.
+[First-run and trust controls](docs/first-run.md).
 
 | Bundled target | Command location |
 |---|---|
@@ -564,8 +565,8 @@ extension integration. [Installer targets](src/installer/targets.ts).
 | Integrate | `install`, `prompt`, `watch`, `ci`, `mcp` |
 
 Use `pitstop <command> --help` for exact options. `report --html` produces a self-contained
-HTML report and a README badge; `report --sarif` exports standardized findings with stable
-fingerprints, confidence, source tool and scoped suppressions. `share` creates a
+HTML report and a README badge; `report --sarif` exports active standardized findings with
+stable fingerprints, confidence and source tool. `share` creates a
 screenshot-ready card. `ci` produces PR-ready reports, and `install --hooks` installs a
 pre-commit gate. See the [GitHub Action guide](docs/github-action.md),
 [repository workflow guide](docs/repo-discipline.md) and [MCP guide](docs/mcp.md).
@@ -611,7 +612,7 @@ remain useful alongside it; the project does not claim universal detection super
 | [Aider](https://aider.chat/docs/repomap.html) | AI coding with repository maps and relevant context | A host editing agent; PitStop adds independently executed checks around its changes. |
 
 Research checked **2026-09-25** against the linked primary sources; the command surface was
-re-verified for **2026-12-05** (1.15.0). This is a capability comparison, not a benchmark.
+re-verified for **2026-12-31** (1.16.0). This is a capability comparison, not a benchmark.
 [Detailed audit, research and next milestones](docs/engineering-review.md).
 
 ## Architecture and limits

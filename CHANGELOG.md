@@ -41,6 +41,17 @@ All notable changes to this project are documented here.
   `package.json` SPDX identifier to `Apache-2.0`, and updated the README badge,
   footer and launch copy. Releases published before this change remain available
   under their original MIT terms.
+- `report --sarif` now exports active findings only. Dismissed findings stay in
+  scan history and reports, but no longer appear as code-scanning alerts, because
+  GitHub ignores external SARIF suppressions. The SARIF builder keeps the
+  `includeSuppressed` option for callers that explicitly want them.
+- The npm tarball now includes all linked documentation, including the review,
+  policy-profile, MCP, repository-workflow and GitHub Action guides.
+
+### Fixed
+
+- The money-field rule's suggested fix no longer contains a literal request field
+  that the rule itself matches, removing a self-scan false positive.
 
 ## [1.15.0] - 2026-12-05
 

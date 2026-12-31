@@ -15,11 +15,13 @@ npm run adoption:check
 `scripts/adoption-check.mjs` verifies:
 
 - package name, `bin` entries (`pitstop`, `openpitstop`) and Node engine range;
-- required `files` entries for the built CLI, README, license and honesty docs;
+- required `files` entries for the built CLI, README, license, honesty docs and the MCP,
+  review and policy-profile guides;
 - README install and `npx` entry points;
 - the built CLI reports the same version as `package.json`;
-- `npm pack --dry-run --json` includes the CLI, README, license and readiness docs
-  and excludes `node_modules`, `.pitstop` local state, `.env*` files and temp files.
+- `npm pack --dry-run --json` includes the CLI, README, license, readiness docs and the
+  linked review, profile, MCP and GitHub Action guides, and excludes `node_modules`,
+  `.pitstop` local state, `.env*` files and temp files.
 
 Run `node scripts/adoption-check.mjs --json` for machine-readable output, or add
 `--no-pack` for a quick metadata-only check. CI runs the full check after build.
