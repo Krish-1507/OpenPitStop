@@ -44,6 +44,7 @@ import { verifyStack } from "./commands/verifyStack.js";
 import { flow } from "./commands/flow.js";
 import { guidedFirstRun } from "./firstRun.js";
 import { check } from "./commands/check.js";
+import { review } from "./commands/review.js";
 import { suppress } from "./commands/suppress.js";
 import { languages } from "./commands/languages.js";
 import { map } from "./commands/map.js";
@@ -114,6 +115,7 @@ program
       "",
       chalk.bold("Verify a change"),
       "  pitstop check ship .    typecheck, lint, tests, strict release gate",
+      "  pitstop review [base]   changed-file review packet with sealed evidence",
       "  pitstop gate .          independent evidence gate (exit 0/1/2)",
       "  pitstop verify .        re-run tests and compare the sealed baseline",
       "",
@@ -128,6 +130,7 @@ program
   );
 
 program.addCommand(check);
+program.addCommand(review);
 program.addCommand(audit);
 program.addCommand(suppress);
 program.addCommand(languages);

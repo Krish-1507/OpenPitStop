@@ -68,16 +68,30 @@ npm i -D tree-sitter tree-sitter-go
 3. **Third priority:** C, C++, Rust, Kotlin, Swift, Dart.
 
 Source-only repositories are detected from recognized source files even without a
-manifest. A lone `.h` file is deliberately ambiguous and does not claim C or C++.
+manifest. A lone `.h` file is deliberately ambiguous and does not claim C or C++, but
+header files are still included in the C/C++ static security pass.
 
 ## Security tools
 
 Existing behavior is preserved:
 
-- offline static security rules run for every recognized language;
+- offline static security rules run on supported code extensions, including
+  JavaScript/TypeScript, Python, Go, Rust, C/C++ (including headers), Java, Kotlin, Ruby,
+  PHP, C#, F#, Swift, Dart, Scala, SQL, HTML/Vue/Svelte/Astro, shell and PowerShell;
+  other recognized source languages are still indexed for language and audit analysis but
+  do not receive every security rule;
+- dedicated built-in patterns cover Rust shell commands with dynamic arguments, C/C++
+  `system`/`popen` with dynamic commands and unbounded string functions (`gets`,
+  `strcpy`, `strcat`, `sprintf`, `vsprintf`), Go `exec.Command` with `sh -c`/`cmd /C`
+  and dynamic arguments, and Java/Kotlin `Runtime.exec` or `ProcessBuilder` shell
+  commands with dynamic arguments;
 - `npm audit`, `pip-audit` or OSV-Scanner cover dependencies where available;
 - Gitleaks runs when installed;
 - Semgrep deeper SAST is opt-in with `PITSTOP_SEMGREP_CONFIG`.
+
+These are pattern rules, not dataflow or proof. They do not model macro expansion,
+templates, reflection, dependency injection, framework property resolution, or dynamic
+dispatch. A clean static result is not a clean bill of health.
 
 CodeQL, Trivy and Checkov are detected and shown in the tool plan, but this build
 does **not** execute them. They are never reported as clean or as having run.
@@ -124,6 +138,13 @@ are reported as skipped, never as acyclic.
   resolution, or cross-language boundaries. A checker-resolved type is not proof of
   runtime validation. Its findings are labelled `[indicated]` like every other static
   finding.
+- Language-specific static security rules are pattern-based and line/local-window
+  scoped. Rust `Command::new("sh")` with literal-only arguments, Go direct argv calls and
+  Java `ProcessBuilder` with literal-only shell arguments are intentionally not flagged;
+  arbitrary wrapper abstractions can still bypass them.
+- Test-path precision recognizes common JS/TS, Python, Go, Rust, C/C++, Java, Kotlin, C#,
+  PHP and Ruby test naming conventions, but custom layouts must use test directories
+  under a recognized name.
 - Business-logic analysis is not implemented by the parser
   layer.
 - CodeQL, Trivy and Checkov execution is not wired into scans.

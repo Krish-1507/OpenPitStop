@@ -7,6 +7,7 @@ import { runVerify, type VerifyOutcome } from "./verify.js";
 import { checkEvidence } from "../evidence.js";
 import { evaluateGate, renderGateMatrix } from "../verify/gateMatrix.js";
 import { redactDeep, redactText } from "../security/redact.js";
+import { loadPolicyProfile } from "../policy/profile.js";
 
 /**
  * `pitstop gate` — the agentless, CI-usable gate. One command answers "is this
@@ -407,38 +408,63 @@ export const gate = new Command("gate")
   .argument("[repo]", "path to the repo to gate (default: current dir)", ".")
   .option(
     "--score <n>",
-    "minimum OpenPitStop Score required to pass (default 60; 0 disables the score check)",
-    "60",
+    "minimum OpenPitStop Score required to pass (default 60, or profile gate.score; 0 disables the score check)",
   )
   .option(
     "--require <layers>",
     "comma-separated verification layers that MUST have passing evidence for VERIFIED (e.g. baseline,acceptance,holdout,regression,state)",
-    "",
   )
   .option("--json", "print a machine-readable gate result")
   .option("--strict", "exit non-zero for UNPROVEN as well as failed checks; only VERIFIED passes")
-.option("--require-signature", "require a baseline seal signed by the Ed25519 key pinned in PITSTOP_EVIDENCE_PUBLIC_KEY")
-  .action(async (repoArg: string, options: { score?: string; require?: string; json?: boolean; strict?: boolean; requireSignature?: boolean }) => {
+  .option("--require-signature", "require a baseline seal signed by the Ed25519 key pinned in PITSTOP_EVIDENCE_PUBLIC_KEY")
+  .option("--profile [path]", "use .pitstop/profile.json (or a custom profile); auto-loaded when present")
+  .action(async (repoArg: string, options: {
+    score?: string;
+    require?: string;
+    json?: boolean;
+    strict?: boolean;
+    requireSignature?: boolean;
+    profile?: string | boolean;
+  }) => {
     const repo = path.resolve(repoArg);
-    const threshold = Number(options.score ?? 60);
-    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) throw new Error("--score must be a number from 0 to 100");
-    const requireLayers = (options.require ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    try {
+      const loaded = loadPolicyProfile(repo, options.profile);
+      const policy = loaded.profile?.gate;
+      const threshold = Number(options.score ?? policy?.score ?? 60);
+      if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) {
+        throw new Error("--score must be a number from 0 to 100");
+      }
+      const requireLayers = (options.require ?? (policy?.require ?? []).join(","))
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+      const strict = options.strict ?? policy?.strict;
+      const requireSignature = options.requireSignature ?? policy?.requireSignature;
 
-    if (!options.json) {
-      console.log(chalk.cyan(`\nGating ${repo} (score >= ${threshold}/100) ...\n`));
+      if (!options.json) {
+        if (loaded.profile) console.log(chalk.dim(`Policy profile: ${loaded.displayPath}`));
+        console.log(chalk.cyan(`\nGating ${repo} (score >= ${threshold}/100) ...\n`));
+      }
+
+      const { outcome, gateResult, decision } = await decideGate(repo, threshold, {
+        require: requireLayers,
+        strict,
+        requireSignature,
+      });
+
+      if (options.json) {
+        printGateJson(repo, threshold, outcome, gateResult, decision);
+      } else {
+        printGateHuman(outcome, decision);
+      }
+
+      process.exitCode = decision.exitCode;
+    } catch (error) {
+      if (options.json) {
+        console.log(JSON.stringify(redactDeep({ ok: false, error: (error as Error).message }), null, 2));
+      } else {
+        console.error(chalk.red(redactText(`\nGate failed: ${(error as Error).message}\n`)));
+      }
+      process.exitCode = 2;
     }
-
-    const { outcome, gateResult, decision } = await decideGate(repo, threshold, {
-      require: requireLayers,
-      strict: options.strict,
-      requireSignature: options.requireSignature,
-    });
-
-    if (options.json) {
-      printGateJson(repo, threshold, outcome, gateResult, decision);
-    } else {
-      printGateHuman(outcome, decision);
-    }
-
-    process.exitCode = decision.exitCode;
   });

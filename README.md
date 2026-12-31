@@ -138,6 +138,40 @@ skipped checks with reasons, and ends with concrete next steps. `--json` returns
 report for automation. Quick/deep exit `0` when the check completed; ship propagates the
 strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 
+### Review the changed lines
+
+```bash
+pitstop review                    # working tree vs HEAD
+pitstop review origin/main        # working tree vs origin/main
+pitstop review --json             # machine-readable packet
+```
+
+`pitstop review` runs the quick baseline, compares the working tree (including untracked
+files) against a base ref, and separates findings on added or modified lines from
+findings that merely sit in changed files. It writes a PR-ready Markdown packet
+(`.pitstop/review-latest.md`) and a sealed JSON packet (`.pitstop/review-latest.json`)
+with the evidence digest. Changed-line attribution is file/line overlap, not blame;
+tests, build, flakiness and the verification stack are not run in quick review. See the
+[review guide](docs/review.md).
+
+### Keep gate policy in the repository
+
+`.pitstop/profile.json` is loaded automatically by `pitstop gate` and `pitstop scan`;
+explicit CLI flags still win. Put the minimum score, strictness, required layers and
+scan fail-on policy in one reviewed file:
+
+```json
+{
+  "schemaVersion": 1,
+  "gate": { "score": 70, "strict": true, "require": ["stack", "baseline"] },
+  "scan": { "failOn": "high", "minScore": 65 }
+}
+```
+
+Invalid profiles fail early instead of silently disabling a gate. `--profile` forces the
+default path and `--profile <path>` loads a custom file. See
+[policy profiles](docs/policy-profile.md).
+
 ### Audit the whole repository, not just the diff
 
 | Command | Runs | Honest limit |
@@ -175,7 +209,9 @@ literals, hardcoded URLs and paths, repeated magic numbers, long lines and comme
 stripping, with **no AST, call graph or language-specific semantics**. The broader
 `pitstop languages` capability uses Tree-sitter or an explicitly labeled heuristic when a
 grammar is installed; that is separate from the audit and is never implied by it. Missing
-grammars and tools stay visible.
+grammars and tools stay visible. Built-in static security rules now include targeted
+checks for Rust, C/C++, Go, Java/Kotlin, Ruby, PHP, C# and other supported extensions;
+they are pattern rules, not taint proof. See the [language boundary](docs/languages.md).
 
 Install the slash command into your coding CLI, then speak naturally:
 
@@ -517,7 +553,7 @@ extension integration. [Installer targets](src/installer/targets.ts).
 
 | Job | Commands |
 |---|---|
-| Start and navigate | bare `pitstop`, `check`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
+| Start and navigate | bare `pitstop`, `check`, `review`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
 | Understand, map and plan | `understand`, `languages`, `map`, `impact`, `plan`, `architecture-check`, `memory` |
 | Measure and diagnose | `scan`, `check`, `audit`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench`, `bench-external` |
 | Triage findings | `inspect`, `suppress` |

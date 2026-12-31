@@ -78,16 +78,39 @@ const CODE_EXTS = new Set([
   ".tsx",
   ".mjs",
   ".cjs",
+  ".mts",
+  ".cts",
   ".py",
+  ".pyi",
   ".go",
+  ".rs",
   ".rb",
   ".php",
+  ".phtml",
   ".java",
+  ".kt",
+  ".kts",
   ".cs",
+  ".fs",
+  ".c",
+  ".cc",
+  ".cpp",
+  ".cxx",
+  ".h",
+  ".hpp",
+  ".hh",
+  ".hxx",
+  ".swift",
+  ".dart",
+  ".scala",
   ".html",
   ".vue",
   ".svelte",
+  ".astro",
   ".sql",
+  ".sh",
+  ".bash",
+  ".ps1",
 ]);
 
 /** Paths that a sane app treats as needing protection. */
@@ -98,6 +121,8 @@ const PROTECTED_PATH =
 export interface StaticRule {
   category: string;
   severity: string;
+  /** Optional language filter: rule only runs for these lower-case extensions. */
+  extensions?: readonly string[];
   /** Optional path filter: only flag routes/paths matching this. */
   pathFilter?: RegExp;
   /** Optional guard words: when any appears inside the match window, the route is NOT flagged. */
@@ -199,8 +224,81 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     severity: "medium",
     re: /\bshell\s*:\s*true[\s\S]{0,60}?(?:req\.|userInput|payload|commit|targetUrl|filename|filePath)/g,
     describe: () =>
-      "spawn/exec with shell:true near user-controlled data — quoting mistakes become RCE",
+      "spawn/exec with shell:true near user-controlled data - quoting mistakes become RCE",
     fix: "shell:true disables argument safety. Pass argv arrays without a shell unless you control every byte",
+  },
+  {
+    category: "command-injection",
+    severity: "high",
+    extensions: [".rs"],
+    re: /\bCommand::new\s*\(\s*["'](?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)["']\s*\)[\s\S]{0,400}?(?:\.arg\s*\(\s*(?:&\s*)?(?:format!\s*\(|[A-Za-z_]\w*)|\.args\s*\(\s*\[[^\]]*["'](?:-c|\/C)["']\s*,\s*(?:&\s*)?(?:format!\s*\(|[A-Za-z_]\w*))/g,
+    describe: () =>
+      "Rust launches a shell and passes a non-literal argument - shell parsing turns input into code",
+    fix: 'use Command::new("program").arg(arg) with a fixed program and literal flags; avoid sh -c/cmd /C when any argument is dynamic',
+  },
+  {
+    category: "command-injection",
+    severity: "high",
+    extensions: [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"],
+    re: /\b(?:system|popen)\s*\(\s*(?!["'](?:[^"'\\]|\\.)*["']\s*(?:,|\)))[^;\n]{1,200}\)/g,
+    accept: (m, content) => {
+      const start = content.lastIndexOf("\n", m.index) + 1;
+      const end = content.indexOf("\n", m.index);
+      const line = content.slice(start, end === -1 ? content.length : end);
+      if (/^\s*#/.test(line)) return false;
+      const before = content.slice(start, m.index);
+      return !/\b(?:int|void|char|FILE|pid_t|extern|static)\b[^;{}]*$/.test(before);
+    },
+    describe: () =>
+      "C/C++ passes a non-literal command to system/popen - shell metacharacters become code execution",
+    fix: "use execve/posix_spawn with an argv vector and a fixed executable; never build a shell command from variables",
+  },
+  {
+    category: "buffer-overflow",
+    severity: "high",
+    extensions: [".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"],
+    re: /\b(?:gets|strcpy|strcat|sprintf|vsprintf)\s*\(/g,
+    accept: (m, content) => {
+      const start = content.lastIndexOf("\n", m.index) + 1;
+      const before = content.slice(start, m.index);
+      return !/\b(?:char|int|void|extern|static)\b[^;{}]*$/.test(before);
+    },
+    describe: (m) =>
+      `${m[0].replace(/\s*\($/, "")} has no destination-size check - unbounded input overwrites memory`,
+    fix: "replace with snprintf, strlcpy/strlcat, or std::string / std::span APIs and always carry the destination capacity",
+  },
+  {
+    category: "command-injection",
+    severity: "high",
+    extensions: [".go"],
+    re: /\bexec\.Command\s*\(\s*["'](?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)["']\s*,[\s\S]{0,180}?\)/g,
+    accept: (m) => {
+      const args = m[0].slice(m[0].indexOf(",") + 1);
+      return /\b(?:fmt\.Sprintf|strings\.Join)\b|\+|\$\{|(?:^|[,(\[]\s*)[A-Za-z_]\w*(?:\.\w+)*\s*(?:[,)\]])/m.test(args);
+    },
+    describe: () =>
+      "Go invokes a shell with a dynamic command argument - exec.Command bypasses shell safety when /bin/sh -c is used",
+    fix: 'call exec.Command("git", "log", commit) directly with an argv slice; do not route dynamic values through sh -c or cmd /C',
+  },
+  {
+    category: "command-injection",
+    severity: "high",
+    extensions: [".java", ".kt", ".kts"],
+    re: /\bRuntime\.getRuntime\(\)\.exec\s*\(\s*(?!["'](?:[^"'\\]|\\.)*["']\s*\))[^;\n]{1,220}\)/g,
+    describe: () =>
+      "Java/Kotlin passes a non-literal string to Runtime.exec - shell parsing can execute injected commands",
+    fix: "use ProcessBuilder with separate argv items and a fixed executable; validate any user-controlled argument before use",
+  },
+  {
+    category: "command-injection",
+    severity: "high",
+    extensions: [".java", ".kt", ".kts"],
+    re: /\b(?:new\s+)?ProcessBuilder\s*\([^;\n]{0,220}?["'](?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?)["'][^;\n]{0,180}?["'](?:-c|\/C)["'][^;\n]{0,160}?\)/g,
+    accept: (m) =>
+      /\+|String\.format|\$\{|,\s*(?:[A-Za-z_]\w*(?:\.\w+)*\s*[,)]|new\s+String\b)/.test(m[0]),
+    describe: () =>
+      "Java/Kotlin builds a shell command with ProcessBuilder - dynamic shell text becomes code execution",
+    fix: "pass the executable and each argument as separate ProcessBuilder arguments; never feed dynamic text to sh -c or cmd /C",
   },
 
   /* --------------------- Path traversal ------------------------ */
@@ -1075,6 +1173,7 @@ export function analyzeSecurityStatic(repo: string): ScanIssue[] {
     }
 
     for (const rule of STATIC_SECURITY_RULES) {
+      if (rule.extensions && !rule.extensions.includes(path.extname(file).toLowerCase())) continue;
       rule.re.lastIndex = 0;
       let m: RegExpExecArray | null;
       let count = 0;

@@ -6,6 +6,20 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- `pitstop review [ref-or-repo]` reviews the working tree (including untracked files)
+  against a base ref, separates changed-line findings from changed-file findings, and
+  writes a PR-ready Markdown packet plus sealed JSON evidence (`review-latest.md` /
+  `review-latest.json`). Quick review mode explicitly excludes tests, build, flakiness
+  and the verification stack. See `docs/review.md`.
+- Repository policy profiles: `.pitstop/profile.json` is validated and auto-loaded by
+  `pitstop gate` and `pitstop scan`, with CLI flags taking precedence. `--profile [path]`
+  overrides the default path. Supports gate `score`, `strict`, `require`,
+  `requireSignature` and scan `failOn` / `minScore`. See `docs/policy-profile.md`.
+- Expanded built-in static security coverage for Rust, C/C++ (including `.h`/headers),
+  Go, Java/Kotlin, plus the broader supported source-extension set, with regression tests
+  for dynamic shell commands and unsafe C string functions. Test-path precision now
+  recognizes Go, Rust, C/C++, Java, Kotlin, C#, PHP and Ruby conventions. These remain
+  pattern rules, not dataflow proof. See `docs/languages.md`.
 - Committed `.pitstop/suppressions.json` and `.pitstop/audit-suppress.json` so this
   repository's intentional fixtures and by-design patterns are excluded from its own
   score without weakening the rules for user code. Findings are fingerprint-scoped and
@@ -13,6 +27,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Natural-language `pitstop ask "review my changes"` now routes to the dedicated
+  `pitstop review` packet; `full engineering review` still routes to `flow`.
 - Hardened the static security scanner: command-injection matching is now line-scoped
   and ignores `execFileSync` (argv-safe by construction), and cache/repro-id hashing is
   no longer reported as a weak-hash finding. `pitstop drive` resolves agent binaries with

@@ -36,9 +36,16 @@ export function isPackagingCopyPath(relativePath: string): boolean {
 export function isTestPath(file: string): boolean {
   const normalized = file.replace(/\\/g, "/");
   if (/(?:^|\/)(?:__tests?__|tests?|specs?|e2e)(?:\/|$)/i.test(normalized)) return true;
-  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(normalized)) return true;
+  if (/\.(?:test|spec)\.[A-Za-z0-9]+$/i.test(normalized)) return true;
   const base = normalized.split("/").pop() ?? "";
-  return /^test_.*\.py$/i.test(base) || /_test\.py$/i.test(base);
+  return (
+    /^test_.*\.py$/i.test(base) ||
+    /_test\.py$/i.test(base) ||
+    /_test\.(?:go|rs|c|cc|cpp|cxx)$/i.test(base) ||
+    /Tests?\.(?:java|kt|cs|php)$/.test(base) ||
+    /(?:^|_)(?:test|unittest|tests?)\.(?:java|kt|cs|php)$/i.test(base) ||
+    /_spec\.rb$/i.test(base)
+  );
 }
 
 export function isPlaceholderSecret(value: string, testFile = false): boolean {

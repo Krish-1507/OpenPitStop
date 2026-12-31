@@ -19,6 +19,7 @@ import { createSpinner } from "../ui/spinner.js";
 import { sealRedacted } from "../evidence.js";
 import { redactDeep, redactText } from "../security/redact.js";
 import { applySuppressions } from "../findings/suppressions.js";
+import { loadPolicyProfile, type ProfileScanPolicy } from "../policy/profile.js";
 import type { ScanCheck, ScanCheckStatus, ScanGate, ScanGateFailOn, ScanResult } from "../analyzers/types.js";
 import { SEVERITY_ORDER, type AuditReport, type FindingSeverity } from "../audit/types.js";
 import type { StackLayerResult, StackResult } from "../verify/stack.js";
@@ -1132,16 +1133,17 @@ interface ScanCliOptions {
   report?: string;
   failOn?: string;
   minScore?: string;
+  profile?: string | boolean;
 }
 
-function parseScanCliValues(options: ScanCliOptions): {
+function parseScanCliValues(options: ScanCliOptions, policy: ProfileScanPolicy | undefined): {
   reliabilityRuns: number;
   failOn: ScanGateFailOn | undefined;
   minScore: number | undefined;
 } {
   const reliabilityRuns = parseReliabilityRuns(options.reliabilityRuns);
-  const failOn = options.failOn ? parseScanSeverity(options.failOn) : undefined;
-  const minScore = options.minScore !== undefined ? parseMinScore(options.minScore) : undefined;
+  const failOn = options.failOn ? parseScanSeverity(options.failOn) : policy?.failOn;
+  const minScore = options.minScore !== undefined ? parseMinScore(options.minScore) : policy?.minScore;
   return { reliabilityRuns, failOn, minScore };
 }
 
@@ -1251,6 +1253,11 @@ export const scan = new Command("scan")
     "exit 1 when the structural audit score is below n (0-100); fails closed when there is no auditable source",
   )
   .option(
+    "--profile [path]",
+    "apply .pitstop/profile.json scan policy (failOn, minScore); auto-loaded when present. " +
+      "Explicit CLI flags override the profile.",
+  )
+  .option(
     "--reuse",
     "token-economy: if the working tree is unchanged since the last scan, return the sealed " +
       "baseline after content/option/seal checks instead of re-running analyzers.",
@@ -1267,7 +1274,8 @@ export const scan = new Command("scan")
     let failOn: ScanGateFailOn | undefined;
     let minScore: number | undefined;
     try {
-      ({ reliabilityRuns, failOn, minScore } = parseScanCliValues(options));
+      const loaded = loadPolicyProfile(repo, options.profile);
+      ({ reliabilityRuns, failOn, minScore } = parseScanCliValues(options, loaded.profile?.scan));
     } catch (error: any) {
       console.error(chalk.red(error.message));
       process.exitCode = 2;

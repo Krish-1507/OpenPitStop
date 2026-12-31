@@ -75,6 +75,8 @@ export interface CheckReport {
     suppressed: number;
     groups: CheckGroup[];
     top: CheckFinding[];
+    /** Complete ranked list, requested only by callers such as `pitstop review`. */
+    all?: CheckFinding[];
   };
   verification: {
     verdict: "passed" | "failed" | "partial" | "not-run";
@@ -465,6 +467,7 @@ export function buildCheckReport(input: {
   understandingPath?: string;
   stack?: StackResult;
   gate?: GateDecision;
+  includeAllFindings?: boolean;
 }): CheckReport {
   const findings = collectCheckFindings(input.repo, input.scan);
   const groups = groupFindings(findings);
@@ -503,6 +506,7 @@ export function buildCheckReport(input: {
       suppressed: input.scan.dismissed?.length ?? 0,
       groups,
       top: findings.slice(0, 5),
+      all: input.includeAllFindings ? findings : undefined,
     },
     verification,
     skipped: uniqueSkipped,

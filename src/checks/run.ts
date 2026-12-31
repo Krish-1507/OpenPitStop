@@ -17,6 +17,8 @@ import { buildCheckReport, type CheckMode, type CheckReport } from "./report.js"
 export interface RunCheckOptions {
   /** Persist the sealed check report (default true). Disable for pure previews. */
   persist?: boolean;
+  /** Include the complete ranked finding list in the report (used by `review`). */
+  includeAllFindings?: boolean;
 }
 
 function persistCheck(repo: string, report: CheckReport): CheckReport {
@@ -72,6 +74,7 @@ export async function runCheck(
       understandingPath: understanding.sealedPath
         ? path.relative(repo, understanding.sealedPath).replace(/\\/g, "/")
         : undefined,
+      includeAllFindings: opts.includeAllFindings,
     });
     return opts.persist === false ? redactDeep(report) : persistCheck(repo, report);
   }
@@ -116,6 +119,7 @@ export async function runCheck(
       : undefined,
     stack,
     gate,
+    includeAllFindings: opts.includeAllFindings,
   });
   return opts.persist === false ? redactDeep(report) : persistCheck(repo, report);
 }

@@ -2,6 +2,7 @@ node_modules
 dist
 coverage
 .pitstop/*
+!.pitstop/profile.json
 !.pitstop/suppressions.json
 !.pitstop/audit-suppress.json
 PITSTOP_REPORT.md
