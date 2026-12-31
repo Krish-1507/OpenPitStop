@@ -6,7 +6,8 @@ import chalk from "chalk";
 import boxen from "boxen";
 import { getDiff, resolveRefs } from "../analyzers/integrity/git.js";
 import { buildIntegrityReport } from "../graph/integrity.js";
-import { seal } from "../evidence.js";
+import { sealRedacted } from "../evidence.js";
+import { redactText } from "../security/redact.js";
 import type { IntegrityFinding, Verdict } from "../analyzers/integrity/types.js";
 
 export const integrity = new Command("integrity")
@@ -58,7 +59,7 @@ export const integrity = new Command("integrity")
     const outPath = path.join(outDir, `integrity-${ts}.json`);
     fs.writeFileSync(
       outPath,
-      JSON.stringify(seal(report, `pitstop integrity report for ${repo}`), null, 2),
+      JSON.stringify(sealRedacted(report, `pitstop integrity report for ${repo}`), null, 2),
     );
 
     printReport(report, outPath);
@@ -88,13 +89,13 @@ function printReport(report: ReturnType<typeof buildIntegrityReport>, outPath: s
   lines.push(chalk.dim(`report written to ${outPath}`));
 
   console.log(
-    boxen(lines.join("\n"), {
+    redactText(boxen(lines.join("\n"), {
       title: ` PITSTOP — Integrity ${verdict} `,
       titleAlignment: "center",
       borderStyle: verdict === "CLEAN" ? "round" : "double",
       padding: 1,
       borderColor,
-    }),
+    })),
   );
 
   if (verdict === "CONFIRMED_CHEAT") {

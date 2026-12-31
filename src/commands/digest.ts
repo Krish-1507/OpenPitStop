@@ -3,9 +3,10 @@ import chalk from "chalk";
 import boxen from "boxen";
 import path from "node:path";
 import fs from "node:fs";
-import { buildModel, collectIntegrity, loadHistory, loadProofs } from "../report/format.js";
+import { collectIntegrity, loadHistory, loadProofs } from "../report/format.js";
 import { computeScore, gradeColor } from "../report/score.js";
 import { enumerateFindings } from "../repro/ids.js";
+import { redactText } from "../security/redact.js";
 import type { ScanResult } from "../analyzers/types.js";
 
 const BLOCKS = "▁▂▃▄▅▆▇█";
@@ -64,7 +65,6 @@ export const digest = new Command("digest")
       return;
     }
 
-    const model = buildModel(repo);
     const integ = collectIntegrity(repo);
     const windowInteg = integ
       ? {
@@ -104,7 +104,6 @@ export const digest = new Command("digest")
     const regressed: string[] = [];
     for (const m of metrics) {
       if (m.a === m.b) continue;
-      const d = m.b - m.a;
       if (m.changed) regressed.push(`${m.label} ${m.a} → ${m.b}`);
       else fixed.push(`${m.label} ${m.a} → ${m.b}`);
     }
@@ -125,7 +124,7 @@ export const digest = new Command("digest")
 
     const latest = scans[scans.length - 1];
     const open = enumerateFindings(latest)
-      .sort((a, b) => (a.severity === "critical" || a.severity === "high" ? -1 : 1))
+      .sort((a) => (a.severity === "critical" || a.severity === "high" ? -1 : 1))
       .slice(0, 3);
 
     const lines: string[] = [];
@@ -176,13 +175,13 @@ export const digest = new Command("digest")
     );
 
     console.log(
-      boxen(lines.join("\n"), {
+      redactText(boxen(lines.join("\n"), {
         title: ` PITSTOP — Digest `,
         titleAlignment: "center",
         borderStyle: "double",
         padding: 1,
         borderColor: delta < 0 ? "red" : "green",
-      }),
+      })),
     );
 
     if (options.md) {
@@ -219,7 +218,8 @@ export const digest = new Command("digest")
         ...(open.length === 0 ? ["- Nothing — latest scan is clean.", ""] : open.map((f) => `- **${f.severity.toUpperCase()} ${f.type}** — ${f.description} (\`${f.id}\`)`)),
         ``,
       ].join("\n");
-      fs.writeFileSync(mdPath, md);
+      const mdText = redactText(md);
+      fs.writeFileSync(mdPath, mdText);
       console.log(chalk.dim(`\nMarkdown digest written to ${mdPath}\n`));
     }
   });

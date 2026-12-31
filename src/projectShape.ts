@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { globToRegExp } from "./glob.js";
 
 /**
  * Repository shape detection that does not assume a root npm project.
@@ -104,24 +105,6 @@ function expandBraces(pattern: string): string[] {
     out.push(...expandBraces(pattern.slice(0, match.index) + choice.trim() + pattern.slice((match.index ?? 0) + match[0].length)));
   }
   return out;
-}
-
-function globToRegExp(pattern: string): RegExp {
-  let source = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "*") {
-      if (pattern[i + 1] === "*") {
-        if (pattern[i + 2] === "/") { source += "(?:.*/)?"; i += 2; }
-        else { source += ".*"; i += 1; }
-      } else source += "[^/]*";
-    } else if (ch === "?") {
-      source += ".";
-    } else {
-      source += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
-  }
-  return new RegExp("^" + source + "$");
 }
 
 function workspacePatterns(repo: string): { patterns: string[]; manager: NodePackageManager } {

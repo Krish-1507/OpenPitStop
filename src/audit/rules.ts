@@ -3,7 +3,7 @@ import { globMatches, type BoundaryRule } from "../understand/index.js";
 import { isTestFile } from "../architecture/impact.js";
 import { lineExcerpt, redact, shortHash } from "./text.js";
 import type { AuditCategory, AuditFinding, AuditMode, Confirmation, FindingConfidence, FindingSeverity } from "./types.js";
-import type { JsFileIndex, JsFunction, RepoIndex } from "./indexTypes.js";
+import type { AuditSourceFile, JsFileIndex, JsFunction, RepoIndex } from "./indexTypes.js";
 
 /**
  * audit/rules.ts — deterministic, evidence-first engineering rules.
@@ -56,7 +56,7 @@ interface FindingSpec {
 const ENTRY_NAMES = new Set(["index", "main", "app", "server", "cli", "bin"]);
 
 const HTTP_STATUS = new Set([200, 201, 202, 204, 301, 302, 304, 400, 401, 403, 404, 405, 409, 410, 422, 429, 500, 501, 502, 503, 504]);
-const TIME_CONSTANTS = new Set([1000, 1024, 60, 24, 7, 12, 30, 365, 3600, 86400, 60000, 3600000]);
+const TIME_CONSTANTS = new Set([1000, 1024, 60, 24, 7, 12, 30, 365, 3600, 86400, 5000, 60000, 120000, 180000, 3600000]);
 
 const SYNC_IO = /^(readFileSync|writeFileSync|appendFileSync|readdirSync|statSync|execSync|spawnSync|openSync|copyFileSync|mkdirSync|rmSync|unlinkSync|renameSync)$/;
 
@@ -343,190 +343,230 @@ function capPerRule(findings: AuditFinding[]): {
   return { selected: out, capsReached };
 }
 
-function runJsFileRules(
-  ctx: RuleContext,
+type PushFinding = (spec: FindingSpec) => void;
+type ExcerptLookup = (map: Map<string, string>, file: string, line: number) => string;
+type PythonIndex = NonNullable<import("./indexTypes.js").AuditSourceFile["python"]>;
+
+function reportLongJsFunction(
+  file: { file: string; content: string },
+  fn: JsFunction,
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
+): void {
+  if (fn.loc >= 80) {
+    const severity: FindingSeverity = fn.loc >= 140 ? "high" : fn.loc >= 110 ? "medium" : "low";
+    push({
+      rule: "function-too-long",
+      category: "maintainability",
+      subcategory: "long-function",
+      title: "Function is " + fn.loc + " lines long",
+      explanation:
+        "Long functions concentrate responsibilities and make every change harder to review and test. The measured length is " +
+        fn.loc +
+        " lines for " +
+        fn.name +
+        ".",
+      file: file.file,
+      line: fn.line,
+      endLine: fn.endLine,
+      symbol: fn.name,
+      severity,
+      confidence: "high",
+      confirmation: "confirmed",
+      impact: "Higher review cost and more ways for a change to affect unrelated behaviour.",
+      why: "The body crosses the project's 80-line readability threshold; this is a measured property, not a style preference.",
+      evidence: [
+        { source: "ast", detail: "function " + fn.name + " spans lines " + fn.line + "-" + fn.endLine + " (" + fn.loc + " lines)" },
+        { source: "source", detail: "signature line", excerpt: excerptOf(contentMap, file.file, fn.line) },
+      ],
+      suggestion: {
+        summary: "Extract cohesive steps into named helpers, keeping the public signature stable.",
+        change:
+          "Identify the 1-3 distinct phases in the body (validation, transformation, persistence) and move each behind a name that explains intent. Keep error handling at the original boundary.",
+        tradeoffs: "Extraction adds indirection and can hide ordering assumptions; do it only where the phases are independently testable.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["size"],
+    });
+  }
+}
+
+function reportComplexJsFunction(file: { file: string; content: string }, fn: JsFunction, push: PushFinding): void {
+  if (fn.cyclomatic >= 15) {
+    const severity: FindingSeverity = fn.cyclomatic >= 25 ? "high" : fn.cyclomatic >= 19 ? "medium" : "low";
+    push({
+      rule: "function-too-complex",
+      category: "maintainability",
+      subcategory: "complexity",
+      title: "Cyclomatic complexity is " + fn.cyclomatic,
+      explanation:
+        fn.name +
+        " has " +
+        fn.cyclomatic +
+        " independent decision paths. The audit threshold is 15. This is a count of branch points (if, loop, case, catch, ternary, logical operator), not a judgement about naming.",
+      file: file.file,
+      line: fn.line,
+      endLine: fn.endLine,
+      symbol: fn.name,
+      severity,
+      confidence: "high",
+      confirmation: "confirmed",
+      impact: "More paths mean more cases a test suite or reviewer has to cover; defects cluster in high-complexity code.",
+      why: "The branch count exceeds the configured threshold by a measured margin.",
+      evidence: [{ source: "ast", detail: "cyclomatic=" + fn.cyclomatic + ", depth=" + fn.maxDepth + ", lines=" + fn.loc }],
+      suggestion: {
+        summary: "Flatten with early returns or extract branches into focused functions.",
+        change: "Replace nested conditionals with guard clauses first; only then extract cohesive branches.",
+        tradeoffs: "Splitting can scatter related rules; keep a single place that documents the decision table.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["complexity"],
+    });
+  }
+}
+
+function reportDeepJsFunction(file: { file: string; content: string }, fn: JsFunction, push: PushFinding): void {
+  if (fn.maxDepth >= 5) {
+    push({
+      rule: "deeply-nested-code",
+      category: "maintainability",
+      subcategory: "nesting",
+      title: "Control flow nests " + fn.maxDepth + " levels deep",
+      explanation:
+        "The body of " + fn.name + " nests conditionals and loops to depth " + fn.maxDepth + ". Deep nesting hides the happy path and makes the exit conditions hard to reason about.",
+      file: file.file,
+      line: fn.line,
+      endLine: fn.endLine,
+      symbol: fn.name,
+      severity: "medium",
+      confidence: "high",
+      confirmation: "confirmed",
+      impact: "Higher chance of missed edge cases and harder reviews.",
+      why: "Measured statement nesting exceeds the depth-4 threshold.",
+      evidence: [{ source: "ast", detail: "max nesting depth " + fn.maxDepth }],
+      suggestion: {
+        summary: "Use guard clauses and extract the inner block.",
+        change: "Invert the outer condition and return early where possible; if the inner loop is an independent operation, give it a name.",
+        tradeoffs: "Guard clauses can change resource-cleanup order; keep try/finally boundaries intact.",
+        effort: "small",
+        autoFixable: false,
+      },
+      tags: ["nesting"],
+    });
+  }
+}
+
+function reportAwaitInLoop(
+  file: { file: string; content: string },
+  fn: JsFunction,
+  loop: JsFunction["loops"][number],
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
+): void {
+  if (loop.awaits > 0) {
+    push({
+      rule: "await-in-loop",
+      category: "performance",
+      subcategory: "sequential-io",
+      title: "Loop awaits I/O " + loop.awaits + " time(s) sequentially",
+      explanation:
+        "Each iteration waits for the previous one. With N iterations the wall-clock cost is the sum of latencies, not the maximum. This is a structural sequential-await pattern; the size of the impact depends on iteration count and remote latency.",
+      file: file.file,
+      line: loop.line,
+      endLine: loop.endLine,
+      symbol: fn.name,
+      severity: "medium",
+      confidence: "high",
+      confirmation: "potential",
+      impact: "Latency grows linearly with the number of items.",
+      why: "The loop body contains await expressions that are not part of a known batch call.",
+      evidence: [
+        { source: "ast", detail: "loop " + loop.kind + " at line " + loop.line + " contains " + loop.awaits + " await(s)" },
+        { source: "source", detail: "loop header", excerpt: excerptOf(contentMap, file.file, loop.line) },
+      ],
+      suggestion: {
+        summary: "Batch the operation or run independent iterations with Promise.all while respecting rate limits.",
+        change: "If calls are independent, collect inputs and use a bounded concurrency helper (for example Promise.all over chunks); if the API supports a batch endpoint, prefer it.",
+        tradeoffs: "Parallel calls can overload a dependency and lose deterministic ordering; keep a concurrency cap and preserve error aggregation.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["io", "n+1"],
+    });
+  }
+}
+
+function reportLoopDbCall(
+  file: { file: string; content: string },
+  fn: JsFunction,
+  loop: JsFunction["loops"][number],
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
+): void {
+  const query = loop.calls.find((call) =>
+    isDatabaseOrNetworkCall(call.name, call.object ?? ""),
+  );
+  if (query) {
+    push({
+      rule: "database-or-network-call-in-loop",
+      category: "performance",
+      subcategory: "n+1",
+      title: "Database or network call inside a loop",
+      explanation:
+        "The loop calls " +
+        (query.object ? query.object + "." : "") +
+        query.name +
+        " once per iteration. This is the classic N+1 shape. It is a potential N+1 rather than a proven one: the call may be in-memory, cached, or deliberately sequential.",
+      file: file.file,
+      line: loop.line,
+      endLine: loop.endLine,
+      symbol: fn.name,
+      severity: "high",
+      confidence: "medium",
+      confirmation: "potential",
+      impact: "Round trips scale with data size; p95 latency and dependency load grow accordingly.",
+      why: "A call whose name matches a database or HTTP operation appears inside a loop body.",
+      evidence: [
+        { source: "ast", detail: "loop at line " + loop.line + " calls " + query.name + " at line " + query.line },
+        { source: "source", detail: "call site", excerpt: excerptOf(contentMap, file.file, query.line) },
+      ],
+      suggestion: {
+        summary: "Hoist the lookup: fetch the set once, index it, then map in memory.",
+        change: "Collect ids first, issue one query with an IN/batch clause, and build a Map for the loop body. If the dependency has no batch API, cache repeated keys explicitly.",
+        tradeoffs: "Batching changes error semantics (all-or-nothing) and memory use; very large id sets may need chunking.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["n+1", "database"],
+    });
+  }
+}
+
+function reportJsLoopIssues(
+  file: { file: string; content: string },
+  fn: JsFunction,
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
+): void {
+  for (const loop of fn.loops) {
+    reportAwaitInLoop(file, fn, loop, push, excerptOf, contentMap);
+    reportLoopDbCall(file, fn, loop, push, excerptOf, contentMap);
+  }
+}
+
+function reportUnusedJsImports(
   file: { file: string; content: string },
   js: JsFileIndex,
-  push: (spec: FindingSpec) => void,
-  excerptOf: (map: Map<string, string>, file: string, line: number) => string,
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
 ): void {
-  const testFile = isTestFile(file.file);
-  const contentMap = new Map([[file.file, file.content]]);
-
-  for (const fn of js.functions) {
-    if (fn.loc >= 80) {
-      const severity: FindingSeverity = fn.loc >= 140 ? "high" : fn.loc >= 110 ? "medium" : "low";
-      push({
-        rule: "function-too-long",
-        category: "maintainability",
-        subcategory: "long-function",
-        title: "Function is " + fn.loc + " lines long",
-        explanation:
-          "Long functions concentrate responsibilities and make every change harder to review and test. The measured length is " +
-          fn.loc +
-          " lines for " +
-          fn.name +
-          ".",
-        file: file.file,
-        line: fn.line,
-        endLine: fn.endLine,
-        symbol: fn.name,
-        severity,
-        confidence: "high",
-        confirmation: "confirmed",
-        impact: "Higher review cost and more ways for a change to affect unrelated behaviour.",
-        why: "The body crosses the project's 80-line readability threshold; this is a measured property, not a style preference.",
-        evidence: [
-          { source: "ast", detail: "function " + fn.name + " spans lines " + fn.line + "-" + fn.endLine + " (" + fn.loc + " lines)" },
-          { source: "source", detail: "signature line", excerpt: excerptOf(contentMap, file.file, fn.line) },
-        ],
-        suggestion: {
-          summary: "Extract cohesive steps into named helpers, keeping the public signature stable.",
-          change:
-            "Identify the 1-3 distinct phases in the body (validation, transformation, persistence) and move each behind a name that explains intent. Keep error handling at the original boundary.",
-          tradeoffs: "Extraction adds indirection and can hide ordering assumptions; do it only where the phases are independently testable.",
-          effort: "medium",
-          autoFixable: false,
-        },
-        tags: ["size"],
-      });
-    }
-
-    if (fn.cyclomatic >= 15) {
-      const severity: FindingSeverity = fn.cyclomatic >= 25 ? "high" : fn.cyclomatic >= 19 ? "medium" : "low";
-      push({
-        rule: "function-too-complex",
-        category: "maintainability",
-        subcategory: "complexity",
-        title: "Cyclomatic complexity is " + fn.cyclomatic,
-        explanation:
-          fn.name +
-          " has " +
-          fn.cyclomatic +
-          " independent decision paths. The audit threshold is 15. This is a count of branch points (if, loop, case, catch, ternary, logical operator), not a judgement about naming.",
-        file: file.file,
-        line: fn.line,
-        endLine: fn.endLine,
-        symbol: fn.name,
-        severity,
-        confidence: "high",
-        confirmation: "confirmed",
-        impact: "More paths mean more cases a test suite or reviewer has to cover; defects cluster in high-complexity code.",
-        why: "The branch count exceeds the configured threshold by a measured margin.",
-        evidence: [{ source: "ast", detail: "cyclomatic=" + fn.cyclomatic + ", depth=" + fn.maxDepth + ", lines=" + fn.loc }],
-        suggestion: {
-          summary: "Flatten with early returns or extract branches into focused functions.",
-          change: "Replace nested conditionals with guard clauses first; only then extract cohesive branches.",
-          tradeoffs: "Splitting can scatter related rules; keep a single place that documents the decision table.",
-          effort: "medium",
-          autoFixable: false,
-        },
-        tags: ["complexity"],
-      });
-    }
-
-    if (fn.maxDepth >= 5) {
-      push({
-        rule: "deeply-nested-code",
-        category: "maintainability",
-        subcategory: "nesting",
-        title: "Control flow nests " + fn.maxDepth + " levels deep",
-        explanation:
-          "The body of " + fn.name + " nests conditionals and loops to depth " + fn.maxDepth + ". Deep nesting hides the happy path and makes the exit conditions hard to reason about.",
-        file: file.file,
-        line: fn.line,
-        endLine: fn.endLine,
-        symbol: fn.name,
-        severity: "medium",
-        confidence: "high",
-        confirmation: "confirmed",
-        impact: "Higher chance of missed edge cases and harder reviews.",
-        why: "Measured statement nesting exceeds the depth-4 threshold.",
-        evidence: [{ source: "ast", detail: "max nesting depth " + fn.maxDepth }],
-        suggestion: {
-          summary: "Use guard clauses and extract the inner block.",
-          change: "Invert the outer condition and return early where possible; if the inner loop is an independent operation, give it a name.",
-          tradeoffs: "Guard clauses can change resource-cleanup order; keep try/finally boundaries intact.",
-          effort: "small",
-          autoFixable: false,
-        },
-        tags: ["nesting"],
-      });
-    }
-
-    for (const loop of fn.loops) {
-      if (loop.awaits > 0) {
-        push({
-          rule: "await-in-loop",
-          category: "performance",
-          subcategory: "sequential-io",
-          title: "Loop awaits I/O " + loop.awaits + " time(s) sequentially",
-          explanation:
-            "Each iteration waits for the previous one. With N iterations the wall-clock cost is the sum of latencies, not the maximum. This is a structural sequential-await pattern; the size of the impact depends on iteration count and remote latency.",
-          file: file.file,
-          line: loop.line,
-          endLine: loop.endLine,
-          symbol: fn.name,
-          severity: "medium",
-          confidence: "high",
-          confirmation: "potential",
-          impact: "Latency grows linearly with the number of items.",
-          why: "The loop body contains await expressions that are not part of a known batch call.",
-          evidence: [
-            { source: "ast", detail: "loop " + loop.kind + " at line " + loop.line + " contains " + loop.awaits + " await(s)" },
-            { source: "source", detail: "loop header", excerpt: excerptOf(contentMap, file.file, loop.line) },
-          ],
-          suggestion: {
-            summary: "Batch the operation or run independent iterations with Promise.all while respecting rate limits.",
-            change: "If calls are independent, collect inputs and use a bounded concurrency helper (for example Promise.all over chunks); if the API supports a batch endpoint, prefer it.",
-            tradeoffs: "Parallel calls can overload a dependency and lose deterministic ordering; keep a concurrency cap and preserve error aggregation.",
-            effort: "medium",
-            autoFixable: false,
-          },
-          tags: ["io", "n+1"],
-        });
-      }
-
-      const query = loop.calls.find((call) =>
-        isDatabaseOrNetworkCall(call.name, call.object ?? ""),
-      );
-      if (query) {
-        push({
-          rule: "database-or-network-call-in-loop",
-          category: "performance",
-          subcategory: "n+1",
-          title: "Database or network call inside a loop",
-          explanation:
-            "The loop calls " +
-            (query.object ? query.object + "." : "") +
-            query.name +
-            " once per iteration. This is the classic N+1 shape. It is a potential N+1 rather than a proven one: the call may be in-memory, cached, or deliberately sequential.",
-          file: file.file,
-          line: loop.line,
-          endLine: loop.endLine,
-          symbol: fn.name,
-          severity: "high",
-          confidence: "medium",
-          confirmation: "potential",
-          impact: "Round trips scale with data size; p95 latency and dependency load grow accordingly.",
-          why: "A call whose name matches a database or HTTP operation appears inside a loop body.",
-          evidence: [
-            { source: "ast", detail: "loop at line " + loop.line + " calls " + query.name + " at line " + query.line },
-            { source: "source", detail: "call site", excerpt: excerptOf(contentMap, file.file, query.line) },
-          ],
-          suggestion: {
-            summary: "Hoist the lookup: fetch the set once, index it, then map in memory.",
-            change: "Collect ids first, issue one query with an IN/batch clause, and build a Map for the loop body. If the dependency has no batch API, cache repeated keys explicitly.",
-            tradeoffs: "Batching changes error semantics (all-or-nothing) and memory use; very large id sets may need chunking.",
-            effort: "medium",
-            autoFixable: false,
-          },
-          tags: ["n+1", "database"],
-        });
-      }
-    }
-  }
-
   for (const entry of js.imports) {
     for (const binding of entry.bindings) {
       if (js.usedNames.includes(binding.local)) continue;
@@ -580,9 +620,17 @@ function runJsFileRules(
       });
     }
   }
+}
 
+function reportJsCatchIssues(
+  file: { file: string; content: string },
+  js: JsFileIndex,
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
+): void {
   for (const entry of js.catches) {
-    if (entry.empty) {
+    if (entry.empty && !entry.documented) {
       push({
         rule: "empty-catch",
         category: "correctness",
@@ -643,7 +691,15 @@ function runJsFileRules(
       });
     }
   }
+}
 
+function reportFloatingAsyncCalls(
+  file: { file: string; content: string },
+  js: JsFileIndex,
+  push: PushFinding,
+  excerptOf: ExcerptLookup,
+  contentMap: Map<string, string>,
+): void {
   const asyncNames = new Set(js.functions.filter((fn) => fn.async).map((fn) => fn.name));
   for (const fn of js.functions) {
     const seenCalls = new Set<string>();
@@ -687,7 +743,9 @@ function runJsFileRules(
       });
     }
   }
+}
 
+function reportAnyUsage(file: { file: string; content: string }, js: JsFileIndex, push: PushFinding): void {
   if (js.anyCount > 0) {
     push({
       rule: "any-usage",
@@ -721,7 +779,9 @@ function runJsFileRules(
       tags: ["types"],
     });
   }
+}
 
+function reportTypeBypass(file: { file: string; content: string }, js: JsFileIndex, push: PushFinding): void {
   if (js.typeIgnoreLines.length > 0) {
     push({
       rule: "type-check-bypass",
@@ -751,7 +811,9 @@ function runJsFileRules(
       tags: ["types"],
     });
   }
+}
 
+function reportNonNullAssertions(file: { file: string; content: string }, js: JsFileIndex, push: PushFinding): void {
   if (js.nonNullCount >= 3) {
     push({
       rule: "non-null-assertions",
@@ -781,7 +843,9 @@ function runJsFileRules(
       tags: ["types"],
     });
   }
+}
 
+function reportLooseEquality(file: { file: string; content: string }, js: JsFileIndex, push: PushFinding): void {
   if (js.looseEquality.length > 0) {
     push({
       rule: "loose-equality",
@@ -811,7 +875,9 @@ function runJsFileRules(
       tags: ["coercion"],
     });
   }
+}
 
+function reportJsTestAssertions(file: { file: string; content: string }, js: JsFileIndex, push: PushFinding): void {
   for (const test of js.tests) {
     if (test.skipped || test.name === "describe") continue;
     if (!test.hasAssertion) {
@@ -847,7 +913,9 @@ function runJsFileRules(
       });
     }
   }
+}
 
+function reportSkippedJsTests(file: { file: string; content: string }, js: JsFileIndex, push: PushFinding): void {
   const skipped = js.tests.filter((test) => test.skipped);
   if (skipped.length > 0) {
     push({
@@ -878,111 +946,155 @@ function runJsFileRules(
       tags: ["tests"],
     });
   }
+}
+
+function runJsFileRules(
+  ctx: RuleContext,
+  file: { file: string; content: string },
+  js: JsFileIndex,
+  push: (spec: FindingSpec) => void,
+  excerptOf: (map: Map<string, string>, file: string, line: number) => string,
+): void {
+  const testFile = isTestFile(file.file);
+  const contentMap = new Map([[file.file, file.content]]);
+
+  for (const fn of js.functions) {
+    reportLongJsFunction(file, fn, push, excerptOf, contentMap);
+    reportComplexJsFunction(file, fn, push);
+    reportDeepJsFunction(file, fn, push);
+    reportJsLoopIssues(file, fn, push, excerptOf, contentMap);
+  }
+
+  reportUnusedJsImports(file, js, push, excerptOf, contentMap);
+  reportJsCatchIssues(file, js, push, excerptOf, contentMap);
+  reportFloatingAsyncCalls(file, js, push, excerptOf, contentMap);
+  reportAnyUsage(file, js, push);
+  reportTypeBypass(file, js, push);
+  reportNonNullAssertions(file, js, push);
+  reportLooseEquality(file, js, push);
+  reportJsTestAssertions(file, js, push);
+  reportSkippedJsTests(file, js, push);
 
   if (testFile && js.functions.length > 0 && js.functions.every((fn) => fn.tokens.length < 4)) {
     ctx.warnings.push("Test file " + file.file + " could not be analysed structurally.");
   }
 }
 
-function runPythonFileRules(
-  ctx: RuleContext,
+function reportPythonLongFunction(
   file: { file: string; content: string },
-  python: NonNullable<import("./indexTypes.js").AuditSourceFile["python"]>,
-  push: (spec: FindingSpec) => void,
+  fn: PythonIndex["functions"][number],
+  push: PushFinding,
 ): void {
-  const testFile = isTestFile(file.file);
-  for (const fn of python.functions) {
-    if (fn.loc >= 80) {
-      push({
-        rule: "function-too-long",
-        category: "maintainability",
-        subcategory: "long-function",
-        title: "Function is " + fn.loc + " lines long",
-        explanation:
-          fn.name + " spans " + fn.loc + " lines. The measurement comes from an indentation scan, not a Python AST.",
-        file: file.file,
-        line: fn.line,
-        endLine: fn.endLine,
-        symbol: fn.name,
-        severity: fn.loc >= 140 ? "high" : fn.loc >= 110 ? "medium" : "low",
-        confidence: "medium",
-        confirmation: "confirmed",
-        impact: "Harder to review and test; responsibilities are mixed.",
-        why: "The function body exceeds the 80-line threshold.",
-        evidence: [{ source: "indentation-scan", detail: "def " + fn.name + " lines " + fn.line + "-" + fn.endLine }],
-        suggestion: {
-          summary: "Extract cohesive steps into helpers with explicit inputs.",
-          change: "Separate validation, transformation and I/O; keep database transactions around the smallest correct unit.",
-          tradeoffs: "Python call overhead is low, but over-splitting hides the transaction boundary.",
-          effort: "medium",
-          autoFixable: false,
-        },
-        tags: ["size"],
-      });
-    }
-    if (fn.cyclomatic >= 15) {
-      push({
-        rule: "function-too-complex",
-        category: "maintainability",
-        subcategory: "complexity",
-        title: "Estimated cyclomatic complexity is " + fn.cyclomatic,
-        explanation:
-          fn.name +
-          " has an estimated " +
-          fn.cyclomatic +
-          " decision paths from a keyword count. This is a lead for review, not a precise AST metric.",
-        file: file.file,
-        line: fn.line,
-        endLine: fn.endLine,
-        symbol: fn.name,
-        severity: fn.cyclomatic >= 25 ? "high" : "medium",
-        confidence: "low",
-        confirmation: "potential",
-        impact: "Likely hard to test exhaustively.",
-        why: "The lexical decision count crosses the threshold; comments and strings are excluded but branch semantics are approximated.",
-        evidence: [{ source: "lexical", detail: "keywords counted: if/elif/for/while/except/and/or" }],
-        suggestion: {
-          summary: "Review for branch extraction; confirm with a real complexity tool before refactoring.",
-          change: "Flatten nested conditionals and extract independent policy branches.",
-          tradeoffs: "Keyword counting is approximate; the suggestion is only worth acting on after reading the function.",
-          effort: "medium",
-          autoFixable: false,
-        },
-        tags: ["complexity"],
-      });
-    }
-    for (const call of fn.inLoopCalls) {
-      const receiver = call.name.split(".").slice(0, -1).join(".");
-      if (!isDatabaseOrNetworkCall(call.name, receiver)) continue;
-      push({
-        rule: "database-or-network-call-in-loop",
-        category: "performance",
-        subcategory: "n+1",
-        title: "Database call inside a loop",
-        explanation:
-          "The loop in " + fn.name + " calls " + call.name + " per iteration. Detected lexically, so confirm that the callee performs I/O.",
-        file: file.file,
-        line: call.line,
-        endLine: call.line,
-        symbol: fn.name,
-        severity: "high",
-        confidence: "medium",
-        confirmation: "potential",
-        impact: "Round trips scale with the number of items.",
-        why: "A DB-shaped call name appears in a loop body in the indentation scan.",
-        evidence: [{ source: "lexical", detail: "loop calls " + call.name + " at line " + call.line }],
-        suggestion: {
-          summary: "Batch the lookup and index the result in memory.",
-          change: "Collect keys, query once with an IN clause, then map results back to the loop items.",
-          tradeoffs: "Batching changes failure atomicity; very large key sets need chunking.",
-          effort: "medium",
-          autoFixable: false,
-        },
-        tags: ["n+1"],
-      });
-    }
+  if (fn.loc >= 80) {
+    push({
+      rule: "function-too-long",
+      category: "maintainability",
+      subcategory: "long-function",
+      title: "Function is " + fn.loc + " lines long",
+      explanation:
+        fn.name + " spans " + fn.loc + " lines. The measurement comes from an indentation scan, not a Python AST.",
+      file: file.file,
+      line: fn.line,
+      endLine: fn.endLine,
+      symbol: fn.name,
+      severity: fn.loc >= 140 ? "high" : fn.loc >= 110 ? "medium" : "low",
+      confidence: "medium",
+      confirmation: "confirmed",
+      impact: "Harder to review and test; responsibilities are mixed.",
+      why: "The function body exceeds the 80-line threshold.",
+      evidence: [{ source: "indentation-scan", detail: "def " + fn.name + " lines " + fn.line + "-" + fn.endLine }],
+      suggestion: {
+        summary: "Extract cohesive steps into helpers with explicit inputs.",
+        change: "Separate validation, transformation and I/O; keep database transactions around the smallest correct unit.",
+        tradeoffs: "Python call overhead is low, but over-splitting hides the transaction boundary.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["size"],
+    });
   }
+}
 
+function reportPythonComplexFunction(
+  file: { file: string; content: string },
+  fn: PythonIndex["functions"][number],
+  push: PushFinding,
+): void {
+  if (fn.cyclomatic >= 15) {
+    push({
+      rule: "function-too-complex",
+      category: "maintainability",
+      subcategory: "complexity",
+      title: "Estimated cyclomatic complexity is " + fn.cyclomatic,
+      explanation:
+        fn.name +
+        " has an estimated " +
+        fn.cyclomatic +
+        " decision paths from a keyword count. This is a lead for review, not a precise AST metric.",
+      file: file.file,
+      line: fn.line,
+      endLine: fn.endLine,
+      symbol: fn.name,
+      severity: fn.cyclomatic >= 25 ? "high" : "medium",
+      confidence: "low",
+      confirmation: "potential",
+      impact: "Likely hard to test exhaustively.",
+      why: "The lexical decision count crosses the threshold; comments and strings are excluded but branch semantics are approximated.",
+      evidence: [{ source: "lexical", detail: "keywords counted: if/elif/for/while/except/and/or" }],
+      suggestion: {
+        summary: "Review for branch extraction; confirm with a real complexity tool before refactoring.",
+        change: "Flatten nested conditionals and extract independent policy branches.",
+        tradeoffs: "Keyword counting is approximate; the suggestion is only worth acting on after reading the function.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["complexity"],
+    });
+  }
+}
+
+function reportPythonLoopCalls(
+  file: { file: string; content: string },
+  fn: PythonIndex["functions"][number],
+  push: PushFinding,
+): void {
+  for (const call of fn.inLoopCalls) {
+    const receiver = call.name.split(".").slice(0, -1).join(".");
+    if (!isDatabaseOrNetworkCall(call.name, receiver)) continue;
+    push({
+      rule: "database-or-network-call-in-loop",
+      category: "performance",
+      subcategory: "n+1",
+      title: "Database call inside a loop",
+      explanation:
+        "The loop in " + fn.name + " calls " + call.name + " per iteration. Detected lexically, so confirm that the callee performs I/O.",
+      file: file.file,
+      line: call.line,
+      endLine: call.line,
+      symbol: fn.name,
+      severity: "high",
+      confidence: "medium",
+      confirmation: "potential",
+      impact: "Round trips scale with the number of items.",
+      why: "A DB-shaped call name appears in a loop body in the indentation scan.",
+      evidence: [{ source: "lexical", detail: "loop calls " + call.name + " at line " + call.line }],
+      suggestion: {
+        summary: "Batch the lookup and index the result in memory.",
+        change: "Collect keys, query once with an IN clause, then map results back to the loop items.",
+        tradeoffs: "Batching changes failure atomicity; very large key sets need chunking.",
+        effort: "medium",
+        autoFixable: false,
+      },
+      tags: ["n+1"],
+    });
+  }
+}
+
+function reportPythonBroadExcept(
+  file: { file: string; content: string },
+  python: PythonIndex,
+  push: PushFinding,
+): void {
   for (const entry of python.broadExcept) {
     push({
       rule: "empty-catch",
@@ -1012,7 +1124,14 @@ function runPythonFileRules(
       tags: ["exceptions"],
     });
   }
+}
 
+function reportPythonTests(
+  file: { file: string; content: string },
+  python: PythonIndex,
+  push: PushFinding,
+  testFile: boolean,
+): void {
   for (const test of python.tests) {
     if (test.skipped || test.hasAssertion) continue;
     if (testFile || file.file.includes("test")) {
@@ -1045,14 +1164,43 @@ function runPythonFileRules(
   }
 }
 
-function runDuplication(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
-  const candidates = ctx.index.functions.filter((fn) => fn.tokens.length >= 24 && fn.tokens.length <= 380 && !isTestFile(fn.file));
-  if (candidates.length < 2) return;
+function runPythonFileRules(
+  ctx: RuleContext,
+  file: { file: string; content: string },
+  python: NonNullable<import("./indexTypes.js").AuditSourceFile["python"]>,
+  push: (spec: FindingSpec) => void,
+): void {
+  const testFile = isTestFile(file.file);
+  for (const fn of python.functions) {
+    reportPythonLongFunction(file, fn, push);
+    reportPythonComplexFunction(file, fn, push);
+    reportPythonLoopCalls(file, fn, push);
+  }
+  reportPythonBroadExcept(file, python, push);
+  reportPythonTests(file, python, push, testFile);
+}
+
+type DuplicatePair = {
+  a: JsFunction & { file: string };
+  b: JsFunction & { file: string };
+  score: number;
+};
+
+function selectDuplicateCandidates(ctx: RuleContext): (JsFunction & { file: string })[] {
+  const candidates = ctx.index.functions.filter(
+    (fn) => fn.tokens.length >= 24 && fn.tokens.length <= 380 && !isTestFile(fn.file),
+  );
+  if (candidates.length < 2) return [];
   const limit = ctx.mode === "quick" ? 500 : 2200;
   if (candidates.length > limit) {
     ctx.warnings.push("Duplication scan compared the first " + limit + " of " + candidates.length + " functions.");
   }
-  const selected = candidates.slice(0, limit);
+  return candidates.slice(0, limit);
+}
+
+function bucketDuplicates(
+  selected: (JsFunction & { file: string })[],
+): Map<string, (JsFunction & { file: string })[]> {
   const byHead = new Map<string, (JsFunction & { file: string })[]>();
   for (const fn of selected) {
     // Declaration keywords differ between equivalent bodies (async/export/function);
@@ -1063,8 +1211,11 @@ function runDuplication(ctx: RuleContext, push: (spec: FindingSpec) => void): vo
     bucket.push(fn);
     byHead.set(key, bucket);
   }
+  return byHead;
+}
 
-  const pairs: { a: JsFunction & { file: string }; b: JsFunction & { file: string }; score: number }[] = [];
+function collectDuplicatePairs(byHead: Map<string, (JsFunction & { file: string })[]>): DuplicatePair[] {
+  const pairs: DuplicatePair[] = [];
   for (const bucket of byHead.values()) {
     if (bucket.length < 2) continue;
     const capped = bucket.slice(0, 120);
@@ -1080,6 +1231,10 @@ function runDuplication(ctx: RuleContext, push: (spec: FindingSpec) => void): vo
     }
   }
   pairs.sort((x, y) => y.score - x.score);
+  return pairs;
+}
+
+function reportDuplicatePairs(pairs: DuplicatePair[], push: PushFinding): void {
   const seenFiles = new Set<string>();
   for (const pair of pairs.slice(0, 12)) {
     const key = [pair.a.file, pair.a.name, pair.b.file, pair.b.name].sort().join("|");
@@ -1125,6 +1280,14 @@ function runDuplication(ctx: RuleContext, push: (spec: FindingSpec) => void): vo
   }
 }
 
+function runDuplication(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+  const selected = selectDuplicateCandidates(ctx);
+  if (selected.length === 0) return;
+  const byHead = bucketDuplicates(selected);
+  const pairs = collectDuplicatePairs(byHead);
+  reportDuplicatePairs(pairs, push);
+}
+
 function dice(a: string[], b: string[]): number {
   const counts = new Map<string, number>();
   for (const token of a) counts.set(token, (counts.get(token) ?? 0) + 1);
@@ -1139,8 +1302,10 @@ function dice(a: string[], b: string[]): number {
   return (2 * intersection) / (a.length + b.length);
 }
 
-function runUnusedExports(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
-  if (ctx.index.files.length < 4) return;
+function collectExportConsumers(ctx: RuleContext): {
+  consumers: Map<string, Set<string>>;
+  starReExports: Set<string>;
+} {
   const consumers = new Map<string, Set<string>>();
   const starReExports = new Set<string>();
   for (const file of ctx.index.files) {
@@ -1177,51 +1342,66 @@ function runUnusedExports(ctx: RuleContext, push: (spec: FindingSpec) => void): 
       consumers.set(resolved, set);
     }
   }
+  return { consumers, starReExports };
+}
 
-  for (const file of ctx.index.files) {
-    if (!file.js || isTestFile(file.file)) continue;
-    if (starReExports.has(file.file)) continue;
-    const base = path.posix.basename(file.file).replace(/\.[^.]+$/, "").toLowerCase();
-    if (ENTRY_NAMES.has(base)) continue;
-    const used = consumers.get(file.file) ?? new Set<string>();
-    const exported = file.js.exports.filter((entry) => !entry.isDefault && entry.name !== "default");
-    for (const entry of exported) {
-      if (used.has(entry.name)) continue;
-      push({
-        rule: "unused-export",
-        category: "maintainability",
-        subcategory: "dead-code",
-        title: "Export " + entry.name + " has no consumers in the audited file set",
-        explanation:
-          "No indexed file imports " +
-          entry.name +
-          " from " +
-          file.file +
-          " in this audit. This is a consumer count, not proof of dead code: the symbol may be part of a published API, loaded dynamically, or used by tests outside the audited set.",
-        file: file.file,
-        line: entry.line,
-        endLine: entry.line,
-        symbol: entry.name,
-        severity: "low",
-        confidence: "low",
-        confirmation: "unproven",
-        impact: "Unused public surface increases the API contract you must keep compatible.",
-        why: "Zero imports of this name across " + ctx.index.files.length + " indexed files; external consumers are unknowable locally.",
-        evidence: [{ source: "import-graph", detail: "0 consumers among " + ctx.index.files.length + " indexed files" }],
-        suggestion: {
-          summary: "Confirm the boundary: remove if internal, document if public.",
-          change: "Check package exports, dynamic imports and downstream consumers; if internal, remove it or mark it private; if public, add a doc comment and test.",
-          tradeoffs: "Removing a published export is a breaking change; deprecate first when the package is consumed externally.",
-          effort: "small",
-          autoFixable: false,
-        },
-        tags: ["dead-code", "public-api"],
-      });
-    }
+function reportUnusedExportsInFile(
+  file: AuditSourceFile,
+  ctx: RuleContext,
+  push: PushFinding,
+  consumers: Map<string, Set<string>>,
+  starReExports: Set<string>,
+): void {
+  if (!file.js || isTestFile(file.file)) return;
+  if (starReExports.has(file.file)) return;
+  const base = path.posix.basename(file.file).replace(/\.[^.]+$/, "").toLowerCase();
+  if (ENTRY_NAMES.has(base)) return;
+  const used = consumers.get(file.file) ?? new Set<string>();
+  const exported = file.js.exports.filter((entry) => !entry.isDefault && entry.name !== "default");
+  for (const entry of exported) {
+    if (used.has(entry.name)) continue;
+    push({
+      rule: "unused-export",
+      category: "maintainability",
+      subcategory: "dead-code",
+      title: "Export " + entry.name + " has no consumers in the audited file set",
+      explanation:
+        "No indexed file imports " +
+        entry.name +
+        " from " +
+        file.file +
+        " in this audit. This is a consumer count, not proof of dead code: the symbol may be part of a published API, loaded dynamically, or used by tests outside the audited set.",
+      file: file.file,
+      line: entry.line,
+      endLine: entry.line,
+      symbol: entry.name,
+      severity: "low",
+      confidence: "low",
+      confirmation: "unproven",
+      impact: "Unused public surface increases the API contract you must keep compatible.",
+      why: "Zero imports of this name across " + ctx.index.files.length + " indexed files; external consumers are unknowable locally.",
+      evidence: [{ source: "import-graph", detail: "0 consumers among " + ctx.index.files.length + " indexed files" }],
+      suggestion: {
+        summary: "Confirm the boundary: remove if internal, document if public.",
+        change: "Check package exports, dynamic imports and downstream consumers; if internal, remove it or mark it private; if public, add a doc comment and test.",
+        tradeoffs: "Removing a published export is a breaking change; deprecate first when the package is consumed externally.",
+        effort: "small",
+        autoFixable: false,
+      },
+      tags: ["dead-code", "public-api"],
+    });
   }
 }
 
-function runArchitecture(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+function runUnusedExports(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+  if (ctx.index.files.length < 4) return;
+  const { consumers, starReExports } = collectExportConsumers(ctx);
+  for (const file of ctx.index.files) {
+    reportUnusedExportsInFile(file, ctx, push, consumers, starReExports);
+  }
+}
+
+function reportImportCycles(ctx: RuleContext, push: PushFinding): void {
   for (const cycle of ctx.index.cycles.slice(0, 20)) {
     const files = cycle.filter((entry, index) => cycle.indexOf(entry) === index);
     if (files.length < 2) continue;
@@ -1255,7 +1435,9 @@ function runArchitecture(ctx: RuleContext, push: (spec: FindingSpec) => void): v
       tags: ["cycle"],
     });
   }
+}
 
+function reportBoundaryViolations(ctx: RuleContext, push: PushFinding): void {
   for (const boundary of ctx.boundaries) {
     const fromPatterns = Array.isArray(boundary.from) ? boundary.from : [boundary.from];
     for (const file of ctx.index.files) {
@@ -1295,6 +1477,11 @@ function runArchitecture(ctx: RuleContext, push: (spec: FindingSpec) => void): v
       }
     }
   }
+}
+
+function runArchitecture(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+  reportImportCycles(ctx, push);
+  reportBoundaryViolations(ctx, push);
 }
 
 function runSyncIoInPaths(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
@@ -1510,43 +1697,85 @@ function runGenericFileRules(ctx: RuleContext, push: (spec: FindingSpec) => void
   }
 }
 
-function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
-  const urls = new Map<string, { file: string; line: number }[]>();
-  const paths: { file: string; line: number; value: string; generic?: boolean }[] = [];
-  const numbers = new Map<number, { file: string; line: number }[]>();
+type LiteralOccurrence = { file: string; line: number };
+type PathOccurrence = { file: string; line: number; value: string; generic?: boolean };
+
+function collectFileStrings(
+  file: AuditSourceFile,
+  lexical: boolean,
+  urls: Map<string, LiteralOccurrence[]>,
+  paths: PathOccurrence[],
+): void {
+  const strings = file.js?.strings ?? file.python?.strings ?? file.generic?.strings ?? [];
+  for (const entry of strings) {
+    if (!lexical && !entry.inFunction) continue;
+    if (/^https?:\/\//.test(entry.value)) {
+      if (/localhost|127\.0\.0\.1|0\.0\.0\.0|example\.(com|org)|schema\.|w3\.org|json-schema/.test(entry.value)) continue;
+      const list = urls.get(entry.value) ?? [];
+      list.push({ file: file.file, line: entry.line });
+      urls.set(entry.value, list);
+    }
+    if (/^[A-Za-z]:\\/.test(entry.value) || /^\/(?:home|Users|var\/www)\//.test(entry.value) || /^\\\\/.test(entry.value)) {
+      paths.push({ file: file.file, line: entry.line, value: entry.value, ...(lexical ? { generic: true } : {}) });
+    }
+  }
+}
+
+function isReportableMagicNumber(
+  entry: { value: number; line: number; inFunction: boolean },
+  file: AuditSourceFile,
+  lexical: boolean,
+  contentByFile: Map<string, string>,
+): boolean {
+  if (!lexical && !entry.inFunction) return false;
+  if (!Number.isFinite(entry.value) || Math.abs(entry.value) < 100) return false;
+  if (HTTP_STATUS.has(entry.value) || TIME_CONSTANTS.has(entry.value)) return false;
+  if (!Number.isInteger(entry.value)) return false;
+  const line = contentByFile.get(file.file)?.split(/\r?\n/)[entry.line - 1] ?? "";
+  return !/^\s*(?:export\s+)?const\s+[A-Z][A-Z0-9_]*\s*=/.test(line);
+}
+
+function collectFileNumbers(
+  file: AuditSourceFile,
+  lexical: boolean,
+  contentByFile: Map<string, string>,
+  numbers: Map<number, LiteralOccurrence[]>,
+): void {
+  const numeric = file.js?.numbers ?? file.python?.numbers ?? file.generic?.numbers ?? [];
+  for (const entry of numeric) {
+    if (!isReportableMagicNumber(entry, file, lexical, contentByFile)) continue;
+    const list = numbers.get(entry.value) ?? [];
+    list.push({ file: file.file, line: entry.line });
+    numbers.set(entry.value, list);
+  }
+}
+
+function collectHardcodedLiterals(ctx: RuleContext): {
+  urls: Map<string, LiteralOccurrence[]>;
+  paths: PathOccurrence[];
+  numbers: Map<number, LiteralOccurrence[]>;
+  genericFiles: Set<string>;
+} {
+  const urls = new Map<string, LiteralOccurrence[]>();
+  const paths: PathOccurrence[] = [];
+  const numbers = new Map<number, LiteralOccurrence[]>();
   const contentByFile = new Map(ctx.index.files.map((file) => [file.file, file.content]));
   const genericFiles = new Set(ctx.index.files.filter((file) => file.generic).map((file) => file.file));
 
   for (const file of ctx.index.files) {
     if (isTestFile(file.file)) continue;
     const lexical = Boolean(file.generic);
-    const strings = file.js?.strings ?? file.python?.strings ?? file.generic?.strings ?? [];
-    for (const entry of strings) {
-      if (!lexical && !entry.inFunction) continue;
-      if (/^https?:\/\//.test(entry.value)) {
-        if (/localhost|127\.0\.0\.1|0\.0\.0\.0|example\.(com|org)|schema\.|w3\.org|json-schema/.test(entry.value)) continue;
-        const list = urls.get(entry.value) ?? [];
-        list.push({ file: file.file, line: entry.line });
-        urls.set(entry.value, list);
-      }
-      if (/^[A-Za-z]:\\/.test(entry.value) || /^\/(?:home|Users|var\/www)\//.test(entry.value) || /^\\\\/.test(entry.value)) {
-        paths.push({ file: file.file, line: entry.line, value: entry.value, ...(lexical ? { generic: true } : {}) });
-      }
-    }
-    const numeric = file.js?.numbers ?? file.python?.numbers ?? file.generic?.numbers ?? [];
-    for (const entry of numeric) {
-      if (!lexical && !entry.inFunction) continue;
-      if (!Number.isFinite(entry.value) || Math.abs(entry.value) < 100) continue;
-      if (HTTP_STATUS.has(entry.value) || TIME_CONSTANTS.has(entry.value)) continue;
-      if (!Number.isInteger(entry.value)) continue;
-      const line = contentByFile.get(file.file)?.split(/\r?\n/)[entry.line - 1] ?? "";
-      if (/^\s*(?:export\s+)?const\s+[A-Z][A-Z0-9_]*\s*=/.test(line)) continue;
-      const list = numbers.get(entry.value) ?? [];
-      list.push({ file: file.file, line: entry.line });
-      numbers.set(entry.value, list);
-    }
+    collectFileStrings(file, lexical, urls, paths);
+    collectFileNumbers(file, lexical, contentByFile, numbers);
   }
+  return { urls, paths, numbers, genericFiles };
+}
 
+function reportHardcodedUrls(
+  urls: Map<string, LiteralOccurrence[]>,
+  genericFiles: Set<string>,
+  push: PushFinding,
+): void {
   for (const [url, occurrences] of urls) {
     const files = new Set(occurrences.map((entry) => entry.file));
     if (files.size < 2) continue;
@@ -1583,7 +1812,9 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
       tags: ["config", "hardcoding"],
     });
   }
+}
 
+function reportHardcodedPaths(paths: PathOccurrence[], push: PushFinding): void {
   for (const entry of paths.slice(0, 10)) {
     const lexical = Boolean(entry.generic);
     push({
@@ -1613,7 +1844,13 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
       tags: ["portability"],
     });
   }
+}
 
+function reportMagicNumbers(
+  numbers: Map<number, LiteralOccurrence[]>,
+  genericFiles: Set<string>,
+  push: PushFinding,
+): void {
   for (const [value, occurrences] of numbers) {
     const files = new Set(occurrences.map((entry) => entry.file));
     if (occurrences.length < 3 || files.size < 2) continue;
@@ -1651,6 +1888,13 @@ function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): voi
       tags: ["magic-values"],
     });
   }
+}
+
+function runHardcoding(ctx: RuleContext, push: (spec: FindingSpec) => void): void {
+  const { urls, paths, numbers, genericFiles } = collectHardcodedLiterals(ctx);
+  reportHardcodedUrls(urls, genericFiles, push);
+  reportHardcodedPaths(paths, push);
+  reportMagicNumbers(numbers, genericFiles, push);
 }
 
 function runSecurity(ctx: RuleContext, push: (spec: FindingSpec) => void): void {

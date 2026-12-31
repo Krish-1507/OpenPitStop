@@ -1,24 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { analyzeInfrastructure } from "../src/security/infrastructure.js";
 import { analyzeAdvancedSecurity } from "../src/security/advanced.js";
 import { analyzeSecurity } from "../src/analyzers/security.js";
 import { assessRisk } from "../src/security/risk.js";
 import { analyzeDependencyHygiene } from "../src/security/dependencies.js";
 import type { ScanIssue } from "../src/analyzers/types.js";
-
-function tempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function write(repo: string, file: string, content: string): void {
-  const target = path.join(repo, file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, content, "utf8");
-}
+import { tempDir, writeFile as write } from "./helpers/initRepo.js";
 
 function categories(repo: string): Set<string> {
   return new Set(analyzeInfrastructure(repo).map((issue) => issue.category ?? ""));

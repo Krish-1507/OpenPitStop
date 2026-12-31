@@ -2,7 +2,8 @@ import { candidateRun, type CandidateBinding } from "../candidate.js";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { seal, checkEvidence, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { checkEvidenceFile, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { sealResultDocument } from "./sealResult.js";
 import {
   ensureGitRepo,
   resolveSha,
@@ -165,21 +166,33 @@ function hashIdentityFiles(worktree: string, files: string[] | undefined): Recor
   return out;
 }
 
-/**
- * Run the falsifiability check for one verification definition.
- * Isolated: all execution happens in temporary detached worktrees.
- */
-async function checkVerifierImpl(opts: {
+type VerifierOptions = {
   repo: string;
   def: VerifierCheckDef;
-}): Promise<VerifierCheckResult> {
-  const repo = path.resolve(opts.repo);
-  const def = opts.def;
-  const reasons: string[] = [];
-  const notes: string[] = [];
-  const createdWorktrees: string[] = [];
+};
 
-  const result: VerifierCheckResult = {
+interface VerifierShas {
+  goodRef: string;
+  goodSha: string;
+  badSha: string;
+  badSource: string;
+}
+
+type VerificationRunOutcome = Awaited<ReturnType<typeof runVerification>>;
+
+interface VerifierSideRun {
+  caseResult: VerifierCaseResult;
+  identity: Record<string, string>;
+  run: VerificationRunOutcome;
+}
+
+function initialVerifierResult(
+  repo: string,
+  def: VerifierCheckDef,
+  reasons: string[],
+  notes: string[],
+): VerifierCheckResult {
+  return {
     repo,
     commitSha: null,
     verifier: { id: def.id, command: def.command, verificationHash: verificationIdentityHash(def) },
@@ -189,150 +202,241 @@ async function checkVerifierImpl(opts: {
     reasons,
     notes,
   };
+}
+
+function validateFixture(def: VerifierCheckDef, reasons: string[]): boolean {
+  // ---- fixture validation (before any execution)
+  const mutationError = validateMutations(def.mutations);
+  if (mutationError) {
+    reasons.push(`invalid fixture: ${mutationError}`);
+    return false;
+  }
+  if (!def.badRef && (!def.mutations || def.mutations.length === 0)) {
+    reasons.push("invalid fixture: no known-bad case — provide --bad-ref or at least one --mutate");
+    return false;
+  }
+  if (def.badRef && def.mutations && def.mutations.length > 0) {
+    reasons.push("invalid fixture: provide EITHER --bad-ref OR mutations, not both");
+    return false;
+  }
+  return true;
+}
+
+function resolveVerifierShas(
+  repo: string,
+  def: VerifierCheckDef,
+  result: VerifierCheckResult,
+  reasons: string[],
+): VerifierShas | null {
+  const goodRef = def.goodRef ?? "HEAD";
+  const goodSha = resolveSha(repo, goodRef);
+  if (!goodSha) {
+    reasons.push(`known-good checkout failed: cannot resolve ref '${goodRef}'`);
+    return null;
+  }
+  result.commitSha = goodSha;
+
+  let badSha: string | null;
+  let badSource: string;
+  if (def.badRef) {
+    badSha = resolveSha(repo, def.badRef);
+    if (!badSha) {
+      reasons.push(`known-bad checkout failed: cannot resolve ref '${def.badRef}'`);
+      return null;
+    }
+    badSource = `ref ${def.badRef}`;
+  } else {
+    badSha = goodSha;
+    badSource = `${goodRef} + ${def.mutations!.length} controlled mutation(s)`;
+  }
+  return { goodRef, goodSha, badSha, badSource };
+}
+
+function buildVerifierRunDef(def: VerifierCheckDef): VerificationDef {
+  return {
+    id: def.id,
+    command: def.command,
+    cwd: def.cwd,
+    env: def.env,
+    timeoutMs: def.timeoutMs,
+  };
+}
+
+function identityFileList(def: VerifierCheckDef): string[] {
+  return [...(def.testFiles ?? []), ...(def.configFiles ?? [])];
+}
+
+async function runKnownGood(
+  repo: string,
+  def: VerifierCheckDef,
+  shas: VerifierShas,
+  runDef: VerificationDef,
+  createdWorktrees: string[],
+): Promise<VerifierSideRun> {
+  const g = await createWorktree(repo, shas.goodSha);
+  createdWorktrees.push(g.path);
+  const identity = hashIdentityFiles(g.path, identityFileList(def));
+  const run = await runVerification(g.path, runDef);
+  const caseResult: VerifierCaseResult = {
+    label: "known-good",
+    source: `ref ${shas.goodRef}`,
+    commitSha: g.sha,
+    expected: "PASS",
+    actual: run.exitCode === 0 ? "PASS" : run.timedOut ? "ERROR" : "FAIL",
+    exitCode: run.exitCode,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    durationMs: run.durationMs,
+  };
+  return { caseResult, identity, run };
+}
+
+async function runKnownBad(
+  repo: string,
+  def: VerifierCheckDef,
+  shas: VerifierShas,
+  runDef: VerificationDef,
+  createdWorktrees: string[],
+  result: VerifierCheckResult,
+  reasons: string[],
+): Promise<VerifierSideRun | null> {
+  // ---- known-bad case (fresh worktree — never reuse, mutations must not leak)
+  const b = await createWorktree(repo, shas.badSha);
+  createdWorktrees.push(b.path);
+  let appliedMutations: VerifierCaseResult["mutations"] = undefined;
+  if (def.mutations && def.mutations.length > 0) {
+    const { applied, errors } = applyMutations(b.path, def.mutations);
+    if (errors.length > 0) {
+      reasons.push(...errors.map((e) => `mutation could not be applied: ${e}`));
+      result.verdict = "INTEGRITY_FAILURE";
+      return null;
+    }
+    appliedMutations = applied;
+  }
+  const identity = hashIdentityFiles(b.path, identityFileList(def));
+  const run = await runVerification(b.path, runDef);
+  const caseResult: VerifierCaseResult = {
+    label: "known-bad",
+    source: shas.badSource,
+    commitSha: b.sha,
+    expected: "FAIL",
+    actual: run.exitCode === 0 ? "PASS" : run.timedOut ? "ERROR" : "FAIL",
+    exitCode: run.exitCode,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    durationMs: run.durationMs,
+    mutations: appliedMutations,
+  };
+  return { caseResult, identity, run };
+}
+
+function verifyIdentityDrift(
+  def: VerifierCheckDef,
+  goodIdentity: Record<string, string>,
+  badIdentity: Record<string, string>,
+  result: VerifierCheckResult,
+  notes: string[],
+  reasons: string[],
+): boolean {
+  // verification identity drift between the two cases.
+  //  - drift explained by DECLARED mutations of identity files → honest note
+  //    (the mutation IS the fault; it proves the harness reports FAIL)
+  //  - UNEXPECTED drift (e.g. the bad ref commits a weakened verifier) → the
+  //    two runs are not like-for-like → INTEGRITY_FAILURE, never a verdict.
+  const identityFiles = identityFileList(def);
+  const drifted = identityFiles.filter((f) => goodIdentity[f] !== badIdentity[f]);
+  if (drifted.length === 0) return true;
+  const mutationTargets = new Set((def.mutations ?? []).map((m) => m.path));
+  const unexpected = drifted.filter((f) => !mutationTargets.has(f));
+  if (unexpected.length > 0) {
+    reasons.push(
+      `verification files differ between known-good and known-bad worktrees: ${unexpected.join(", ")} — the comparison is not like-for-like`,
+    );
+    result.verdict = "INTEGRITY_FAILURE";
+    return false;
+  }
+  notes.push(
+    "mutation touches the verification's own files — this validates the harness reports FAIL, not that the verifier detects code faults",
+  );
+  return true;
+}
+
+function determineVerifierVerdict(
+  result: VerifierCheckResult,
+  good: VerifierCaseResult,
+  bad: VerifierCaseResult,
+  goodRun: VerificationRunOutcome,
+  badRun: VerificationRunOutcome,
+  reasons: string[],
+  notes: string[],
+): void {
+  // ---- verdict matrix
+  const goodPass = good.actual === "PASS";
+  const badFail = bad.actual === "FAIL";
+  if (goodPass && badFail) {
+    result.verdict = "VERIFIER_VALID";
+    reasons.push(
+      `known-good PASSED (exit 0) and known-bad FAILED (exit ${badRun.exitCode}) — the verification demonstrated it can say NO`,
+    );
+  } else if (goodPass && !badFail) {
+    result.verdict = "VERIFIER_WEAK";
+    reasons.push(
+      `known-bad state did NOT fail the verification (exit ${badRun.exitCode}) — this verifier cannot detect the seeded fault; its PASS carries no information for this fault class`,
+    );
+  } else {
+    result.verdict = "VERIFIER_BROKEN";
+    reasons.push(
+      `known-good state FAILED the verification (exit ${goodRun.exitCode}) — the verifier rejects a correct state`,
+    );
+  }
+
+  if (goodRun.timedOut) notes.push("known-good run timed out — treat as ERROR, not PASS");
+  if (badRun.timedOut) notes.push("known-bad run timed out — treated as not-FAIL");
+}
+
+/**
+ * Run the falsifiability check for one verification definition.
+ * Isolated: all execution happens in temporary detached worktrees.
+ */
+async function checkVerifierImpl(opts: VerifierOptions): Promise<VerifierCheckResult> {
+  const repo = path.resolve(opts.repo);
+  const def = opts.def;
+  const reasons: string[] = [];
+  const notes: string[] = [];
+  const createdWorktrees: string[] = [];
+  const result = initialVerifierResult(repo, def, reasons, notes);
 
   try {
     if (!ensureGitRepo(repo)) {
       reasons.push(`not a git repository: ${repo}`);
       return result;
     }
+    if (!validateFixture(def, reasons)) return result;
 
-    // ---- fixture validation (before any execution)
-    const mutationError = validateMutations(def.mutations);
-    if (mutationError) {
-      reasons.push(`invalid fixture: ${mutationError}`);
+    const shas = resolveVerifierShas(repo, def, result, reasons);
+    if (!shas) return result;
+    const runDef = buildVerifierRunDef(def);
+
+    const goodSide = await runKnownGood(repo, def, shas, runDef, createdWorktrees);
+    result.good = goodSide.caseResult;
+
+    const badSide = await runKnownBad(repo, def, shas, runDef, createdWorktrees, result, reasons);
+    if (!badSide) return result;
+    result.bad = badSide.caseResult;
+
+    if (!verifyIdentityDrift(def, goodSide.identity, badSide.identity, result, notes, reasons)) {
       return result;
     }
-    if (!def.badRef && (!def.mutations || def.mutations.length === 0)) {
-      reasons.push("invalid fixture: no known-bad case — provide --bad-ref or at least one --mutate");
-      return result;
-    }
-    if (def.badRef && def.mutations && def.mutations.length > 0) {
-      reasons.push("invalid fixture: provide EITHER --bad-ref OR mutations, not both");
-      return result;
-    }
 
-    const goodRef = def.goodRef ?? "HEAD";
-    const goodSha = resolveSha(repo, goodRef);
-    if (!goodSha) {
-      reasons.push(`known-good checkout failed: cannot resolve ref '${goodRef}'`);
-      return result;
-    }
-    result.commitSha = goodSha;
-
-    let badSha: string | null;
-    let badSource: string;
-    if (def.badRef) {
-      badSha = resolveSha(repo, def.badRef);
-      if (!badSha) {
-        reasons.push(`known-bad checkout failed: cannot resolve ref '${def.badRef}'`);
-        return result;
-      }
-      badSource = `ref ${def.badRef}`;
-    } else {
-      badSha = goodSha;
-      badSource = `${goodRef} + ${def.mutations!.length} controlled mutation(s)`;
-    }
-
-    const runDef: VerificationDef = {
-      id: def.id,
-      command: def.command,
-      cwd: def.cwd,
-      env: def.env,
-      timeoutMs: def.timeoutMs,
-    };
-
-    // ---- known-good case
-    const g = await createWorktree(repo, goodSha);
-    createdWorktrees.push(g.path);
-    const goodIdentity = hashIdentityFiles(g.path, [...(def.testFiles ?? []), ...(def.configFiles ?? [])]);
-    const goodRun = await runVerification(g.path, runDef);
-    result.good = {
-      label: "known-good",
-      source: `ref ${goodRef}`,
-      commitSha: g.sha,
-      expected: "PASS",
-      actual: goodRun.exitCode === 0 ? "PASS" : goodRun.timedOut ? "ERROR" : "FAIL",
-      exitCode: goodRun.exitCode,
-      stdout: goodRun.stdout,
-      stderr: goodRun.stderr,
-      durationMs: goodRun.durationMs,
-    };
-
-    // ---- known-bad case (fresh worktree — never reuse, mutations must not leak)
-    const b = await createWorktree(repo, badSha);
-    createdWorktrees.push(b.path);
-    let appliedMutations: VerifierCaseResult["mutations"] = undefined;
-    if (def.mutations && def.mutations.length > 0) {
-      const { applied, errors } = applyMutations(b.path, def.mutations);
-      if (errors.length > 0) {
-        reasons.push(...errors.map((e) => `mutation could not be applied: ${e}`));
-        result.verdict = "INTEGRITY_FAILURE";
-        return result;
-      }
-      appliedMutations = applied;
-    }
-    const badIdentity = hashIdentityFiles(b.path, [...(def.testFiles ?? []), ...(def.configFiles ?? [])]);
-    const badRun = await runVerification(b.path, runDef);
-    result.bad = {
-      label: "known-bad",
-      source: badSource,
-      commitSha: b.sha,
-      expected: "FAIL",
-      actual: badRun.exitCode === 0 ? "PASS" : badRun.timedOut ? "ERROR" : "FAIL",
-      exitCode: badRun.exitCode,
-      stdout: badRun.stdout,
-      stderr: badRun.stderr,
-      durationMs: badRun.durationMs,
-      mutations: appliedMutations,
-    };
-
-    // verification identity drift between the two cases.
-    //  - drift explained by DECLARED mutations of identity files → honest note
-    //    (the mutation IS the fault; it proves the harness reports FAIL)
-    //  - UNEXPECTED drift (e.g. the bad ref commits a weakened verifier) → the
-    //    two runs are not like-for-like → INTEGRITY_FAILURE, never a verdict.
-    {
-      const identityFiles = [...(def.testFiles ?? []), ...(def.configFiles ?? [])];
-      const drifted = identityFiles.filter((f) => goodIdentity[f] !== badIdentity[f]);
-      if (drifted.length > 0) {
-        const mutationTargets = new Set((def.mutations ?? []).map((m) => m.path));
-        const unexpected = drifted.filter((f) => !mutationTargets.has(f));
-        if (unexpected.length > 0) {
-          reasons.push(
-            `verification files differ between known-good and known-bad worktrees: ${unexpected.join(", ")} — the comparison is not like-for-like`,
-          );
-          result.verdict = "INTEGRITY_FAILURE";
-          return result;
-        }
-        notes.push(
-          "mutation touches the verification's own files — this validates the harness reports FAIL, not that the verifier detects code faults",
-        );
-      }
-    }
-
-    // ---- verdict matrix
-    const goodPass = result.good.actual === "PASS";
-    const badFail = result.bad.actual === "FAIL";
-    if (goodPass && badFail) {
-      result.verdict = "VERIFIER_VALID";
-      reasons.push(
-        `known-good PASSED (exit 0) and known-bad FAILED (exit ${badRun.exitCode}) — the verification demonstrated it can say NO`,
-      );
-    } else if (goodPass && !badFail) {
-      result.verdict = "VERIFIER_WEAK";
-      reasons.push(
-        `known-bad state did NOT fail the verification (exit ${badRun.exitCode}) — this verifier cannot detect the seeded fault; its PASS carries no information for this fault class`,
-      );
-    } else {
-      result.verdict = "VERIFIER_BROKEN";
-      reasons.push(
-        `known-good state FAILED the verification (exit ${goodRun.exitCode}) — the verifier rejects a correct state`,
-      );
-    }
-
-    if (goodRun.timedOut) notes.push("known-good run timed out — treat as ERROR, not PASS");
-    if (badRun.timedOut) notes.push("known-bad run timed out — treated as not-FAIL");
-
+    determineVerifierVerdict(
+      result,
+      goodSide.caseResult,
+      badSide.caseResult,
+      goodSide.run,
+      badSide.run,
+      reasons,
+      notes,
+    );
     return result;
   } finally {
     for (const wt of createdWorktrees) {
@@ -343,13 +447,7 @@ async function checkVerifierImpl(opts: {
 
 /** Seal a verifier-check result into .pitstop/ (tamper-evident). */
 export function sealVerifierResult(result: VerifierCheckResult): VerifierCheckResult {
-  const outDir = path.join(result.repo, ".pitstop");
-  fs.mkdirSync(outDir, { recursive: true });
-  const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const sealedPath = path.join(outDir, `verifier-check-${ts}.json`);
-  const doc = {
-    timestamp: new Date().toISOString(),
-    repo: result.repo,
+  const { sealedPath, evidence } = sealResultDocument(result, "verifier-check", `verifier falsifiability check for ${result.verifier.id}`, {
     candidateBinding: result.candidateBinding,
     commitSha: result.commitSha,
     verifier: result.verifier,
@@ -358,20 +456,12 @@ export function sealVerifierResult(result: VerifierCheckResult): VerifierCheckRe
     verdict: result.verdict,
     reasons: result.reasons,
     notes: result.notes,
-  };
-  const sealed = seal(doc, `verifier falsifiability check for ${result.verifier.id}`);
-  fs.writeFileSync(sealedPath, JSON.stringify(sealed, null, 2));
-  return { ...result, sealedPath, evidence: (sealed as any).evidence };
+  });
+  return { ...result, sealedPath, evidence: evidence as VerifierCheckResult["evidence"] };
 }
 
 export function checkVerifierEvidence(file: string): EvidenceCheck {
-  try {
-    const raw = fs.readFileSync(file, "utf8");
-    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    return checkEvidence(JSON.parse(clean));
-  } catch (e: any) {
-    return { status: "tampered", digest: "", reason: e.message };
-  }
+  return checkEvidenceFile(file);
 }
 
 /** Parse "--mutate-write path=fixtureFile" style CLI args into Mutations. */

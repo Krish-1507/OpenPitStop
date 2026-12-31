@@ -9,6 +9,7 @@ import { analyzeAdvancedSecurity } from "../security/advanced.js";
 import { analyzeInfrastructure } from "../security/infrastructure.js";
 import { analyzeDependencyHygiene } from "../security/dependencies.js";
 import { assessRisk } from "../security/risk.js";
+import { LONG_COMMAND_TIMEOUT_MS } from "../timeouts.js";
 import type { ScanIssue, SecurityResult } from "./types.js";
 
 /** How long an npm-audit result is reused before re-fetching from the registry. */
@@ -79,7 +80,7 @@ export async function analyzeSecurity(repo: string): Promise<SecurityResult> {
   if (commandExists("gitleaks")) {
     const tmp = path.join(repo, ".pitstop", `gitleaks-${Date.now()}.json`);
     fs.mkdirSync(path.dirname(tmp), { recursive: true });
-    const r = await safeExecAsync(
+    await safeExecAsync(
       "gitleaks",
       ["detect", "--no-git", "--report-format", "json", "--report-path", tmp, "-v"],
       repo,
@@ -487,7 +488,7 @@ async function analyzeSecuritySemgrep(
     repo,
   ];
 
-  const r = await safeExecAsync(bin, args, repo, 240000);
+  const r = await safeExecAsync(bin, args, repo, LONG_COMMAND_TIMEOUT_MS);
   if (!r.stdout) {
     const why = (r.stderr || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0];
     return {

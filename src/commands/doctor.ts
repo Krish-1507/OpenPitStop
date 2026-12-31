@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import fs from "node:fs";
 import { commandExists, safeExec } from "../analyzers/util.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * `pitstop doctor` — why is a category "skipped"? One command answers it.
@@ -105,12 +106,12 @@ export const doctor = new Command("doctor")
           : chalk.yellow(`${missing.length} optional tool(s) missing — those scan categories will print "skipped" (install hints above)`);
 
     console.log(
-      boxen([...lines, "", `  ${chalk.bold("Verdict:")} ${verdict}`].join("\n"), {
+      redactText(boxen([...lines, "", `  ${chalk.bold("Verdict:")} ${verdict}`].join("\n"), {
         title: " PITSTOP — Doctor ",
         titleAlignment: "center",
         borderStyle: "double",
         padding: 1,
         borderColor: critical.length > 0 ? "red" : missing.length > 0 ? "yellow" : "green",
-      }),
+      })),
     );
   });

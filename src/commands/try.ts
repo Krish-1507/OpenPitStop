@@ -16,6 +16,7 @@ import { computeScore } from "../report/score.js";
 import { createSpinner } from "../ui/spinner.js";
 import { persistScan, renderSecurityFixes } from "./scan.js";
 import { applySuppressions } from "../findings/suppressions.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 function rel(repo: string, p?: string): string {
   return p ? path.relative(repo, path.resolve(repo, p)) : "";
@@ -177,13 +178,13 @@ function renderTryBox(r: ScanResult, elapsedMs: number): string {
   lines.push(`  pitstop verify    gate every future fix against this baseline`);
   lines.push(`  pitstop demo      the guided fix-loop tour`);
 
-  return boxen(lines.join("\n"), {
+  return redactText(boxen(lines.join("\n"), {
     title: " PITSTOP — Try ",
     titleAlignment: "center",
     borderStyle: "single",
     padding: 1,
     borderColor: paint === chalk.greenBright ? "green" : paint === chalk.yellow ? "yellow" : "red",
-  });
+  }));
 }
 
 export const try_ = new Command("try")
@@ -205,7 +206,7 @@ export const try_ = new Command("try")
         `couldn't find a supported project in ${repo} — looking for package.json, ` +
         `requirements.txt, pyproject.toml or setup.py`;
       if (options.json) {
-        console.log(JSON.stringify({ ok: false, repo, reason: msg }));
+        console.log(JSON.stringify(redactDeep({ ok: false, repo, reason: msg })));
       } else {
         console.log(chalk.red(msg));
       }
@@ -231,7 +232,7 @@ export const try_ = new Command("try")
     persistScan(repo, result);
 
     if (options.json) {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(redactDeep(result), null, 2));
       return;
     }
 

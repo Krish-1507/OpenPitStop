@@ -13,32 +13,9 @@ import {
   type VerifierCheckDef,
 } from "../src/verify/verifier.js";
 import { gateOutcome } from "../src/commands/gate.js";
-import { seal } from "../src/evidence.js";
-
-function git(repo: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-}
-
-function initRepo(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-vc-"));
-  execSync("git init -q", { cwd: dir });
-  execSync('git config user.email "t@t.t"', { cwd: dir });
-  execSync('git config user.name "Test"', { cwd: dir });
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  execSync("git add -A", { cwd: dir });
-  execSync("git commit -q -m baseline", { cwd: dir });
-  return dir;
-}
-
-function write(repo: string, rel: string, content: string): void {
-  const p = path.join(repo, rel);
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, content, "utf8");
-}
+import { fakeOutcome } from "./helpers/gateOutcome.js";
+import { git, initRepo, writeFile as write } from "./helpers/initRepo.js";
+import { writeSealedGateReport } from "./helpers/sealedReport.js";
 
 function countWorktrees(repo: string): number {
   try {
@@ -82,7 +59,7 @@ test("1+2 — known-good PASSES and known-bad FAILS → VERIFIER_VALID", async (
 
 test("3 — known-good unexpectedly FAILS → VERIFIER_BROKEN", async () => {
   const repo = initRepo({ "check.js": CHECK_JS, "data.txt": "fixed\n" });
-  const r = await checkVerifier({
+  await checkVerifier({
     repo,
     def: GOOD_DEF({ command: "node broken-check.js", mutations: [{ op: "write", path: "data.txt", content: "broken\n" }] }),
   });
@@ -287,34 +264,8 @@ test("12 — mutation parsers", () => {
 
 // ---- gate integration
 
-function fakeOutcome(repo: string): any {
-  return {
-    repo,
-    missingBaseline: false,
-    stale: false,
-    risk: "Low",
-    blocked: false,
-    integrity: { verdict: "CLEAN", findings: [], summary: { confirmed: 0, suspicious: 0, total: 0 } },
-    evidence: { status: "verified", digest: "x" },
-    current: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    baseline: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    deltas: {},
-    baselineScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    currentScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    scoreDelta: 0,
-    exitCode: 0,
-  };
-}
-
 function writeVerifierReport(repo: string, verdict: string): string {
-  const dir = path.join(repo, ".pitstop");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "verifier-check-test.json");
-  fs.writeFileSync(
-    file,
-    JSON.stringify(seal({ timestamp: new Date().toISOString(), repo, verdict, reasons: [] }, `verifier check ${repo}`), null, 2),
-  );
-  return file;
+  return writeSealedGateReport(repo, "verifier-check-test.json", "verifier check", verdict);
 }
 
 test("13 — gate surfaces VERIFIER_WEAK without hard-blocking (explicit health check)", () => {

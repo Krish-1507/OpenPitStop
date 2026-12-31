@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { normalizeScanIssue } from "../src/findings/schema.js";
 import { stampFindings } from "../src/repro/ids.js";
@@ -39,16 +38,7 @@ import { runCheck } from "../src/checks/run.js";
 import { buildSarif } from "../src/report/sarif.js";
 import type { ReportModel } from "../src/report/format.js";
 import type { ScanIssue, ScanResult } from "../src/analyzers/types.js";
-
-function tempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function write(repo: string, file: string, content: string): void {
-  const target = path.join(repo, file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, content, "utf8");
-}
+import { tempDir, writeFile as write } from "./helpers/initRepo.js";
 
 function scanFixture(repo: string, overrides: Partial<ScanResult> = {}): ScanResult {
   return {

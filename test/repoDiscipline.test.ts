@@ -1,45 +1,14 @@
 ﻿import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
 import { buildUnderstanding, sealUnderstanding, loadUnderstanding, globMatches, ownersFor } from "../src/understand/index.js";
 import { createPlan, loadLatestPlan, checkPlanScope, validatePlan } from "../src/verify/plan.js";
 import { checkArchitecture, sealArchitectureResult } from "../src/verify/architecture.js";
 import { runVerifyStack, diagnoseFailure, sealStackResult } from "../src/verify/stack.js";
 import { runFlow } from "../src/verify/flow.js";
 import { checkEvidence } from "../src/evidence.js";
-
-function git(repo: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-}
-
-function initRepo(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-arch-"));
-  execSync("git init -q", { cwd: dir });
-  execSync('git config user.email "t@t.t"', { cwd: dir });
-  execSync('git config user.name "Test"', { cwd: dir });
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  execSync("git add -A", { cwd: dir });
-  execSync("git commit -q -m baseline", { cwd: dir });
-  return dir;
-}
-
-function commit(repo: string, files: Record<string, string>, msg: string): string {
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(repo, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  execSync("git add -A", { cwd: repo });
-  execSync(`git commit -q -m "${msg}"`, { cwd: repo });
-  return git(repo, "rev-parse HEAD");
-}
+import { commit, initRepo } from "./helpers/initRepo.js";
 
 const PKG = JSON.stringify({ name: "svc", type: "module", scripts: { test: "node --test", build: "node build.js" }, devDependencies: { typescript: "^5", eslint: "^9" } });
 

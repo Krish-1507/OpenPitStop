@@ -33,7 +33,7 @@ export const SECURITY_SINKS: readonly SinkRule[] = [
     fix: "allow only an explicit host allowlist and block private/link-local ranges before the request",
   },
   {
-    re: /^(?:child_process\.)?(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)$/,
+    re: /^(?:(?:child_process|cp|childProcess|nodeChildProcess)\.)?(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)$/,
     category: "command-injection",
     severity: "critical",
     arg: 0,
@@ -47,6 +47,22 @@ export const SECURITY_SINKS: readonly SinkRule[] = [
     arg: 0,
     what: "filesystem path",
     fix: "resolve the path and reject anything that escapes a fixed root before reading or writing",
+  },
+  {
+    re: /^(?:(?:res|reply|response|ctx)\.)?sendFile$/,
+    category: "path-traversal",
+    severity: "high",
+    arg: 0,
+    what: "response file path",
+    fix: "resolve the requested file under a fixed root, reject traversal, and serve it with res.sendFile only after validation",
+  },
+  {
+    re: /^(?:[A-Za-z_$][\w$]*\.)?(?:\$?queryRawUnsafe|\$?executeRawUnsafe|query|execute|raw|unsafe|whereRaw|orderByRaw|groupByRaw|havingRaw|joinRaw|fromRaw|literal|sql)$/,
+    category: "sql-injection",
+    severity: "high",
+    arg: 0,
+    what: "raw SQL query text",
+    fix: "use parameterized queries/ORM methods; never pass request-derived text into raw or unsafe SQL",
   },
 ];
 

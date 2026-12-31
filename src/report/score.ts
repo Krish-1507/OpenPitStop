@@ -90,172 +90,181 @@ export function penalty100(issues: { severity: string }[]): number {
   return clamp(100 - sum);
 }
 
-export function scoreCategories(r: ScanResult): CategoryScore[] {
-  const cats: CategoryScore[] = [];
-  const skipped = (key: string, label: string, weight: number, status: string, note?: string): void => {
-    cats.push({
-      key,
-      label,
-      weight,
-      score: 0,
-      status: "skipped",
-      note: note ?? (status === "error" ? "analyzer failed" : "not measured"),
-    });
+function skippedCategory(
+  key: string,
+  label: string,
+  weight: number,
+  status: string,
+  note?: string,
+): CategoryScore {
+  return {
+    key,
+    label,
+    weight,
+    score: 0,
+    status: "skipped",
+    note: note ?? (status === "error" ? "analyzer failed" : "not measured"),
   };
+}
 
+export function scoreCategories(r: ScanResult): CategoryScore[] {
+  return [
+    securityCategory(r),
+    testsCategory(r),
+    verificationCategory(r),
+    graphCategory(r),
+    duplicationCategory(r),
+    perfCategory(r),
+    accessibilityCategory(r),
+    reliabilityCategory(r),
+    devexCategory(r),
+    ledgerCategory(r),
+  ].filter((category): category is CategoryScore => category !== null);
+}
+
+function securityCategory(r: ScanResult): CategoryScore | null {
   const sec = r.security;
-  if (sec) {
-    if (sec.status === "ok") {
-      cats.push({ key: "security", label: "Security", weight: 22, score: penalty100(sec.issues), status: "ok" });
-    } else {
-      skipped("security", "Security", 22, sec.status, sec.note);
-    }
-  }
+  if (!sec) return null;
+  if (sec.status !== "ok") return skippedCategory("security", "Security", 22, sec.status, sec.note);
+  return { key: "security", label: "Security", weight: 22, score: penalty100(sec.issues), status: "ok" };
+}
 
+function testsCategory(r: ScanResult): CategoryScore | null {
   const t = r.tests;
-  if (t) {
-    if (t.status === "ok") {
-      let s: number;
-      if (t.total === 0) {
-        // A runner with no tests is a gap, not a neutral pass. The cap below
-        // makes the absent regression signal visible in the headline too.
-        s = 50;
-      } else {
-        s = Math.round((100 * t.passed) / t.total);
-        // Broken tests cap the score regardless of pass ratio — a red suite is red.
-        if (t.failed > 0) s = Math.min(s, 50);
-        if (t.coverage != null) s += t.coverage >= 80 ? 10 : t.coverage >= 60 ? 5 : 0;
-        s = clamp(s);
-      }
-      cats.push({
-        key: "tests",
-        label: "Tests",
-        weight: 20,
-        score: s,
-        status: "ok",
-        ...(t.total === 0 ? { note: "test runner reported zero tests" } : {}),
-      });
-    } else {
-      skipped("tests", "Tests", 20, t.status, t.note);
-    }
-  }
+  if (!t) return null;
+  if (t.status !== "ok") return skippedCategory("tests", "Tests", 20, t.status, t.note);
+  return {
+    key: "tests",
+    label: "Tests",
+    weight: 20,
+    score: testScore(t),
+    status: "ok",
+    ...(t.total === 0 ? { note: "test runner reported zero tests" } : {}),
+  };
+}
 
+function testScore(t: NonNullable<ScanResult["tests"]>): number {
+  // A runner with no tests is a gap, not a neutral pass. The cap below
+  // makes the absent regression signal visible in the headline too.
+  if (t.total === 0) return 50;
+  let s = Math.round((100 * t.passed) / t.total);
+  // Broken tests cap the score regardless of pass ratio — a red suite is red.
+  if (t.failed > 0) s = Math.min(s, 50);
+  if (t.coverage != null) s += t.coverage >= 80 ? 10 : t.coverage >= 60 ? 5 : 0;
+  return clamp(s);
+}
+
+function verificationCategory(r: ScanResult): CategoryScore | null {
   const v = r.verification;
-  if (v) {
-    const layers = v.layers.filter(
-      (layer) => layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build",
-    );
-    const ran = layers.filter((layer) => layer.status !== "SKIPPED");
-    if (ran.length > 0) {
-      const failed = ran.filter((layer) => layer.status === "FAIL");
-      const score = clamp(100 - failed.length * 35);
-      cats.push({
-        key: "verification",
-        label: "Verification",
-        weight: 15,
-        score,
-        status: "ok",
-        note: failed.length === 0
-          ? `${ran.length} configured check(s) passed`
-          : `${failed.map((layer) => layer.kind).join(", ")} failed${failed[0]?.diagnosis?.summary ? `: ${failed[0].diagnosis.summary}` : ""}`,
-      });
-    } else {
-      skipped("verification", "Verification", 15, "skipped", "no verification layer configured");
-    }
+  if (!v) return null;
+  const layers = v.layers.filter(
+    (layer) => layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build",
+  );
+  const ran = layers.filter((layer) => layer.status !== "SKIPPED");
+  if (ran.length === 0) {
+    return skippedCategory("verification", "Verification", 15, "skipped", "no verification layer configured");
   }
+  const failed = ran.filter((layer) => layer.status === "FAIL");
+  return {
+    key: "verification",
+    label: "Verification",
+    weight: 15,
+    score: clamp(100 - failed.length * 35),
+    status: "ok",
+    note: verificationNote(ran, failed),
+  };
+}
 
+function verificationNote(
+  ran: NonNullable<ScanResult["verification"]>["layers"],
+  failed: NonNullable<ScanResult["verification"]>["layers"],
+): string {
+  if (failed.length === 0) return `${ran.length} configured check(s) passed`;
+  const summary = failed[0]?.diagnosis?.summary;
+  return `${failed.map((layer) => layer.kind).join(", ")} failed${summary ? `: ${summary}` : ""}`;
+}
+
+function graphCategory(r: ScanResult): CategoryScore | null {
   const dg = r.dependencyGraph;
-  if (dg) {
-    if (dg.status === "ok") {
-      cats.push({
-        key: "graph",
-        label: "Dependency graph",
-        weight: 10,
-        score: clamp(100 - dg.circular.length * 15 - dg.orphans.length),
-        status: "ok",
-      });
-    } else {
-      skipped("graph", "Dependency graph", 10, dg.status, dg.note);
-    }
-  }
+  if (!dg) return null;
+  if (dg.status !== "ok") return skippedCategory("graph", "Dependency graph", 10, dg.status, dg.note);
+  return {
+    key: "graph",
+    label: "Dependency graph",
+    weight: 10,
+    score: clamp(100 - dg.circular.length * 15 - dg.orphans.length),
+    status: "ok",
+  };
+}
 
+function duplicationCategory(r: ScanResult): CategoryScore | null {
   const dup = r.duplication;
-  if (dup) {
-    if (dup.status === "ok") {
-      cats.push({ key: "duplication", label: "Duplication", weight: 10, score: clamp(100 - dup.cloneCount * 8), status: "ok" });
-    } else {
-      skipped("duplication", "Duplication", 10, dup.status, dup.note);
-    }
-  }
+  if (!dup) return null;
+  if (dup.status !== "ok") return skippedCategory("duplication", "Duplication", 10, dup.status, dup.note);
+  return { key: "duplication", label: "Duplication", weight: 10, score: clamp(100 - dup.cloneCount * 8), status: "ok" };
+}
 
+function perfCategory(r: ScanResult): CategoryScore | null {
   const p = r.perf;
-  if (p) {
-    if (p.status === "ok") {
-      let s = 80;
-      if (p.buildTimeMs != null) s = p.buildTimeMs < 10_000 ? 100 : p.buildTimeMs < 30_000 ? 80 : p.buildTimeMs < 60_000 ? 60 : 40;
-      if (p.bundleSizeBytes != null && p.bundleSizeBytes > 512 * 1024) s -= 20;
-      cats.push({ key: "perf", label: "Performance", weight: 10, score: clamp(s), status: "ok" });
-    } else {
-      skipped("perf", "Performance", 10, p.status, p.note);
-    }
-  }
+  if (!p) return null;
+  if (p.status !== "ok") return skippedCategory("perf", "Performance", 10, p.status, p.note);
+  return { key: "perf", label: "Performance", weight: 10, score: perfScore(p), status: "ok" };
+}
 
+function perfScore(p: NonNullable<ScanResult["perf"]>): number {
+  let s = 80;
+  if (p.buildTimeMs != null) {
+    s = p.buildTimeMs < 10_000 ? 100 : p.buildTimeMs < 30_000 ? 80 : p.buildTimeMs < 60_000 ? 60 : 40;
+  }
+  if (p.bundleSizeBytes != null && p.bundleSizeBytes > 512 * 1024) s -= 20;
+  return clamp(s);
+}
+
+function accessibilityCategory(r: ScanResult): CategoryScore | null {
   const a = r.accessibility;
-  if (a) {
-    if (a.status === "ok") {
-      cats.push({ key: "a11y", label: "Accessibility", weight: 10, score: penalty100(a.issues), status: "ok" });
-    } else {
-      skipped("a11y", "Accessibility", 10, a.status, a.note);
-    }
-  }
+  if (!a) return null;
+  if (a.status !== "ok") return skippedCategory("a11y", "Accessibility", 10, a.status, a.note);
+  return { key: "a11y", label: "Accessibility", weight: 10, score: penalty100(a.issues), status: "ok" };
+}
 
+function reliabilityCategory(r: ScanResult): CategoryScore | null {
   const rel = r.reliability;
-  if (rel) {
-    if (rel.status === "ok") {
-      cats.push({
-        key: "reliability",
-        label: "Reliability",
-        weight: 8,
-        score: clamp(100 - rel.flakyTests.length * 15 - rel.raceSmells.length * 8),
-        status: "ok",
-      });
-    } else {
-      skipped("reliability", "Reliability", 8, rel.status, rel.note);
-    }
-  }
+  if (!rel) return null;
+  if (rel.status !== "ok") return skippedCategory("reliability", "Reliability", 8, rel.status, rel.note);
+  return {
+    key: "reliability",
+    label: "Reliability",
+    weight: 8,
+    score: clamp(100 - rel.flakyTests.length * 15 - rel.raceSmells.length * 8),
+    status: "ok",
+  };
+}
 
+function devexCategory(r: ScanResult): CategoryScore | null {
   const dx = r.devex;
-  if (dx) {
-    if (dx.status === "ok") {
-      cats.push({
-        key: "devex",
-        label: "DevEx",
-        weight: 5,
-        score: clamp(100 - dx.unusedExports.length * 3 - dx.duplicateFunctions.length * 5),
-        status: "ok",
-      });
-    } else {
-      skipped("devex", "DevEx", 5, dx.status, dx.note);
-    }
-  }
+  if (!dx) return null;
+  if (dx.status !== "ok") return skippedCategory("devex", "DevEx", 5, dx.status, dx.note);
+  return {
+    key: "devex",
+    label: "DevEx",
+    weight: 5,
+    score: clamp(100 - dx.unusedExports.length * 3 - dx.duplicateFunctions.length * 5),
+    status: "ok",
+  };
+}
 
+function ledgerCategory(r: ScanResult): CategoryScore | null {
   const lg = r.ledger;
-  if (lg) {
-    if (lg.status === "ok") {
-      const charged = lg.evidence.filter((e) => e.doubleCharged).length;
-      cats.push({
-        key: "ledger",
-        label: "Ledger idempotency",
-        weight: 5,
-        score: charged > 0 ? 0 : 100,
-        status: "ok",
-      });
-    } else {
-      skipped("ledger", "Ledger idempotency", 5, lg.status, lg.note);
-    }
-  }
-
-  return cats;
+  if (!lg) return null;
+  if (lg.status !== "ok") return skippedCategory("ledger", "Ledger idempotency", 5, lg.status, lg.note);
+  const charged = lg.evidence.filter((e) => e.doubleCharged).length;
+  return {
+    key: "ledger",
+    label: "Ledger idempotency",
+    weight: 5,
+    score: charged > 0 ? 0 : 100,
+    status: "ok",
+  };
 }
 
 export interface ScoreOptions {
@@ -272,6 +281,21 @@ export function computeScore(r: ScanResult, opts: ScoreOptions = {}): ScoreResul
     score = included.reduce((s, c) => s + c.score * c.weight, 0) / totalWeight;
   }
 
+  const { reasons, capValue } = computeCap(r);
+  if (opts.integrityPenalty) score -= opts.integrityPenalty;
+  score = Math.max(0, Math.min(capValue, Math.round(score)));
+  const cap = capValue < 100 ? { value: capValue, reasons } : undefined;
+  return {
+    score,
+    grade: gradeOf(score),
+    categories,
+    analyzed: included.length,
+    total: categories.length,
+    ...(cap ? { cap } : {}),
+  };
+}
+
+function computeCap(r: ScanResult): { reasons: string[]; capValue: number } {
   // Skipped categories used to disappear into a re-normalised average. That
   // made a repository with no tests, no security audit and no accessibility
   // check look like 100/100 if the few categories that ran were clean. Unknown
@@ -285,39 +309,37 @@ export function computeScore(r: ScanResult, opts: ScoreOptions = {}): ScoreResul
   // measurement is not a clean pass, so treat it exactly like a skipped graph.
   const graphUnmeasured = !r.dependencyGraph || r.dependencyGraph.status !== "ok";
   if (testsUnmeasured) {
-    reasons.push(
-      r.tests?.status === "ok"
-        ? "no tests were discovered"
-        : r.tests?.note
-          ? `tests not measured: ${r.tests.note}`
-          : `tests ${r.tests?.status ?? "not run"}`,
-    );
+    reasons.push(testsCapReason(r));
     capValue = Math.min(capValue, 59);
   }
   if (securityUnmeasured) {
-    reasons.push(r.security?.note ? `security not measured: ${r.security.note}` : `security ${r.security?.status ?? "not run"}`);
+    reasons.push(securityCapReason(r));
     capValue = Math.min(capValue, 69);
   }
   if (testsUnmeasured && securityUnmeasured) capValue = Math.min(capValue, 49);
   if (graphUnmeasured) {
-    reasons.push(
-      r.dependencyGraph
-        ? `dependency graph ${r.dependencyGraph.status}`
-        : "dependency graph not measured (field absent)",
-    );
+    reasons.push(graphCapReason(r));
     capValue = Math.min(capValue, 79);
   }
-  if (opts.integrityPenalty) score -= opts.integrityPenalty;
-  score = Math.max(0, Math.min(capValue, Math.round(score)));
-  const cap = capValue < 100 ? { value: capValue, reasons } : undefined;
-  return {
-    score,
-    grade: gradeOf(score),
-    categories,
-    analyzed: included.length,
-    total: categories.length,
-    ...(cap ? { cap } : {}),
-  };
+  return { reasons, capValue };
+}
+
+function testsCapReason(r: ScanResult): string {
+  return r.tests?.status === "ok"
+    ? "no tests were discovered"
+    : r.tests?.note
+      ? `tests not measured: ${r.tests.note}`
+      : `tests ${r.tests?.status ?? "not run"}`;
+}
+
+function securityCapReason(r: ScanResult): string {
+  return r.security?.note ? `security not measured: ${r.security.note}` : `security ${r.security?.status ?? "not run"}`;
+}
+
+function graphCapReason(r: ScanResult): string {
+  return r.dependencyGraph
+    ? `dependency graph ${r.dependencyGraph.status}`
+    : "dependency graph not measured (field absent)";
 }
 
 /** Shield-style SVG badge, single file, no external assets — README-ready. */

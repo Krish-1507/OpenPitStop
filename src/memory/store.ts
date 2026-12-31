@@ -4,6 +4,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { safeExec } from "../analyzers/util.js";
 import { buildEdges } from "../analyzers/dependencyGraph.js";
+import { addEdge } from "../graph/adjacency.js";
 
 export type MemoryType = "decision" | "fix" | "rejection";
 
@@ -100,16 +101,12 @@ export function buildNeighborhood(repo: string, files: string[]): Set<string> {
   const absFiles = files.map((f) => path.resolve(repo, f));
   const built = buildEdges(repo);
   const adj = new Map<string, Set<string>>();
-  const link = (a: string, b: string) => {
-    if (!adj.has(a)) adj.set(a, new Set());
-    adj.get(a)!.add(b);
-  };
   if (built) {
     for (const [u, deps] of built.edges) {
-      link(u, u);
+      addEdge(adj, u, u);
       for (const v of deps) {
-        link(u, v);
-        link(v, u);
+        addEdge(adj, u, v);
+        addEdge(adj, v, u);
       }
     }
   }

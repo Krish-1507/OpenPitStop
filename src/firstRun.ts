@@ -340,7 +340,8 @@ async function firstRunFlow(
   );
 }
 
-function nonInteractive(project: ProjectDetection | null, agents: AgentDetection[]): void {
+function nonInteractive(project: ProjectDetection | null, agents: AgentDetection[], inspectionError: string | null = null): void {
+  if (inspectionError) console.log(chalk.yellow(`\nInspection was incomplete: ${inspectionError}`));
   if (project) {
     console.log(projectLines(project).join("\n"));
     console.log(`\n${chalk.bold("Detected coding agents:")}`);
@@ -375,22 +376,25 @@ export async function guidedFirstRun(opts: FirstRunOptions = {}): Promise<void> 
 
   let project: ProjectDetection | null = null;
   let agents: AgentDetection[] = [];
+  let inspectionError: string | null = null;
   try {
     project = detectProject(process.cwd());
     agents = detectAgents(process.cwd());
   } catch (error) {
-    console.error(chalk.yellow(`Could not fully inspect this directory: ${(error as Error).message}`));
+    inspectionError = (error as Error).message;
+    console.error(chalk.yellow(`Could not fully inspect this directory: ${inspectionError}`));
   }
 
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && opts.input !== false);
   if (!interactive) {
-    nonInteractive(project, agents);
+    nonInteractive(project, agents, inspectionError);
     return;
   }
 
   if (!project || project.type === "Unknown project type") {
     console.log(
       chalk.yellow("\nNo supported project detected in this directory.") +
+        (inspectionError ? chalk.red(`\nInspection error: ${inspectionError}`) : "") +
         chalk.dim("\n\nFrom a project root, re-run `pitstop`.") +
         `\n  ${chalk.cyan("pitstop demo")}   watch the guided demo on a real repo\n` +
         `  ${chalk.cyan("pitstop --help")} every command\n`,

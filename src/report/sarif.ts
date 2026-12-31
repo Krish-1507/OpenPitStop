@@ -8,22 +8,14 @@
  * accepted and why, while GitHub does not count it as an active alert.
  */
 
-import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadPenLatest } from "../pen/store.js";
 import type { PenFinding } from "../pen/types.js";
 import type { DismissedFinding, ScanIssue } from "../analyzers/types.js";
 import type { ReportModel } from "./format.js";
-
-function packageVersion(): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string };
-    return pkg.version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
+import { redactDeep } from "../security/redact.js";
+import { packageVersion } from "../packageVersion.js";
 
 const VERSION = packageVersion();
 const INFO_URI = "https://github.com/Krish-1507/OpenPitStop";
@@ -142,68 +134,85 @@ function rawFromIssue(issue: ScanIssue, source: string): RawFinding {
 
 function collect(repo: string, model: ReportModel): RawFinding[] {
   const out: RawFinding[] = [];
-  const scan = model.latestScan;
-  if (scan) {
-    if (scan.security.status === "ok") {
-      for (const issue of scan.security.issues) out.push(rawFromIssue(issue, "security"));
-    }
-    for (const issue of scan.accessibility.issues ?? []) out.push(rawFromIssue(issue, "a11y"));
-    for (const issue of scan.reliability?.raceSmells ?? []) out.push(rawFromIssue(issue, "reliability"));
-    for (const issue of scan.devex?.unusedExports ?? []) out.push(rawFromIssue(issue, "devex"));
-    for (const dismissed of scan.dismissed ?? []) {
-      out.push({
-        id: dismissed.id,
-        category: dismissed.category,
-        type: dismissed.type,
-        severity: "low",
-        description: dismissed.description,
-        file: dismissed.file,
-        line: dismissed.line,
-        confidence: dismissed.confidence ?? "unknown",
-        sourceTool: dismissed.sourceTool ?? dismissed.source,
-        reachability: dismissed.reachability,
-        fingerprint: dismissed.fingerprint,
-        suppression: dismissed.suppression,
-        impact: dismissed.impact ?? "Suppressed by project policy; retained for audit visibility.",
-        verificationStatus: dismissed.verificationStatus ?? "unproven",
-      });
-    }
-    if (scan.perf.status === "ok" && scan.perf.id) {
-      out.push({
-        id: scan.perf.id,
-        category: "performance",
-        type: "perf-regression",
-        severity: "medium",
-        description: "Performance/bundle baseline captured",
-        confidence: "indicated",
-        sourceTool: "perf",
-      });
-    }
-  }
-  const pen = loadPenLatest(repo);
-  if (pen) {
-    for (const finding of pen.findings as PenFinding[]) {
-      out.push({
-        id: finding.id,
-        category: finding.type,
-        type: finding.type,
-        severity: finding.severity,
-        description: finding.description,
-        file: finding.file,
-        line: finding.line,
-        confidence: finding.confidence,
-        sourceTool: finding.source,
-        reachability: finding.route ? "reachable" : "unknown",
-        verificationStatus: finding.confidence === "proven" ? "failed" : "unproven",
-        impact: finding.title,
-      });
-    }
-  }
+  if (model.latestScan) out.push(...collectScanFindings(model.latestScan));
+  out.push(...collectPenFindings(repo));
+  return dedupeRawFindings(out);
+}
 
+function collectScanFindings(scan: NonNullable<ReportModel["latestScan"]>): RawFinding[] {
+  const out: RawFinding[] = [];
+  if (scan.security.status === "ok") {
+    for (const issue of scan.security.issues) out.push(rawFromIssue(issue, "security"));
+  }
+  for (const issue of scan.accessibility.issues ?? []) out.push(rawFromIssue(issue, "a11y"));
+  for (const issue of scan.reliability?.raceSmells ?? []) out.push(rawFromIssue(issue, "reliability"));
+  for (const issue of scan.devex?.unusedExports ?? []) out.push(rawFromIssue(issue, "devex"));
+  out.push(...collectDismissedFindings(scan));
+  const perf = perfFinding(scan);
+  if (perf) out.push(perf);
+  return out;
+}
+
+function collectDismissedFindings(scan: NonNullable<ReportModel["latestScan"]>): RawFinding[] {
+  const out: RawFinding[] = [];
+  for (const dismissed of scan.dismissed ?? []) {
+    out.push({
+      id: dismissed.id,
+      category: dismissed.category,
+      type: dismissed.type,
+      severity: "low",
+      description: dismissed.description,
+      file: dismissed.file,
+      line: dismissed.line,
+      confidence: dismissed.confidence ?? "unknown",
+      sourceTool: dismissed.sourceTool ?? dismissed.source,
+      reachability: dismissed.reachability,
+      fingerprint: dismissed.fingerprint,
+      suppression: dismissed.suppression,
+      impact: dismissed.impact ?? "Suppressed by project policy; retained for audit visibility.",
+      verificationStatus: dismissed.verificationStatus ?? "unproven",
+    });
+  }
+  return out;
+}
+
+function perfFinding(scan: NonNullable<ReportModel["latestScan"]>): RawFinding | undefined {
+  if (scan.perf.status !== "ok" || !scan.perf.id) return undefined;
+  return {
+    id: scan.perf.id,
+    category: "performance",
+    type: "perf-regression",
+    severity: "medium",
+    description: "Performance/bundle baseline captured",
+    confidence: "indicated",
+    sourceTool: "perf",
+  };
+}
+
+function collectPenFindings(repo: string): RawFinding[] {
+  const pen = loadPenLatest(repo);
+  if (!pen) return [];
+  return (pen.findings as PenFinding[]).map((finding) => ({
+    id: finding.id,
+    category: finding.type,
+    type: finding.type,
+    severity: finding.severity,
+    description: finding.description,
+    file: finding.file,
+    line: finding.line,
+    confidence: finding.confidence,
+    sourceTool: finding.source,
+    reachability: finding.route ? "reachable" : "unknown",
+    verificationStatus: finding.confidence === "proven" ? "failed" : "unproven",
+    impact: finding.title,
+  }));
+}
+
+function dedupeRawFindings(findings: RawFinding[]): RawFinding[] {
   // Security and pen can surface the same class at the same location. Keep the
   // strongest single result instead of double-counting in code scanning.
   const seen = new Set<string>();
-  return out.filter((finding) => {
+  return findings.filter((finding) => {
     const key = [finding.category, finding.file ?? "", finding.line ?? "", finding.description].join("|");
     if (seen.has(key)) return false;
     seen.add(key);
@@ -236,105 +245,14 @@ export function buildSarif(repo: string, model: ReportModel, opts: SarifOptions 
   const results: unknown[] = [];
 
   for (const finding of findings) {
-    const cwe = CWE[finding.category] ?? CWE[finding.type] ?? { id: "CWE-other", name: prettify(finding.category) };
-    const safeCategory = finding.category.replace(/[^A-Za-z0-9_.-]+/g, "-");
-    const ruleId = `openpitstop/${safeCategory}`;
+    const cwe = cweFor(finding);
+    const ruleId = `openpitstop/${finding.category.replace(/[^A-Za-z0-9_.-]+/g, "-")}`;
     const resultLevel = level(finding.severity);
-    const levelRank: Record<string, number> = { none: 4, note: 3, warning: 2, error: 1 };
-    const existingRule = ruleMap.get(ruleId);
-    if (existingRule) {
-      if ((levelRank[resultLevel] ?? 4) < (levelRank[existingRule.rule.defaultConfiguration.level] ?? 4)) {
-        existingRule.rule.defaultConfiguration.level = resultLevel;
-      }
-      existingRule.rule.properties["security-severity"] = Math.max(
-        Number(existingRule.rule.properties["security-severity"] ?? 0),
-        SEV_NUM[finding.severity] ?? 0,
-      ).toFixed(1);
-    } else {
-      const rule = {
-        id: ruleId,
-        name: cwe.name,
-        shortDescription: { text: cwe.name },
-        fullDescription: { text: `${cwe.name}. ${finding.impact ?? ""}`.trim() },
-        help: {
-          text: finding.impact ?? "Review the finding evidence and apply the smallest safe correction.",
-          markdown: [
-            `**${cwe.name}**`,
-            "",
-            finding.impact ?? "",
-            "",
-            `Reference: ${cwe.id}${cwe.owasp ? ` · OWASP ${cwe.owasp}` : ""}`,
-          ].join("\n"),
-        },
-        helpUri: "https://github.com/Krish-1507/OpenPitStop#the-pen-test",
-        defaultConfiguration: { level: resultLevel },
-        properties: {
-          tags: ["security", cwe.id, ...(cwe.owasp ? [`owasp-${cwe.owasp}`] : [])],
-          category: finding.category,
-          cwe: cwe.id,
-          owasp: cwe.owasp,
-          "security-severity": (SEV_NUM[finding.severity] ?? 0).toFixed(1),
-          precision: finding.confidence === "proven" ? "very-high" : finding.confidence === "indicated" ? "medium" : "low",
-        },
-      };
-      ruleMap.set(ruleId, { rule, index: ruleMap.size });
-    }
-    const uri = finding.file
-      ? path.relative(repo, path.resolve(repo, finding.file)).replace(/\\/g, "/")
-      : ".";
-    const suppression = finding.suppression;
-    results.push({
-      ruleId,
-      ruleIndex: ruleMap.get(ruleId)!.index,
-      level: suppression ? "none" : resultLevel,
-      message: { text: finding.description },
-      locations: [
-        {
-          physicalLocation: {
-            artifactLocation: { uri, uriBaseId: "%SRCROOT%" },
-            region: { startLine: Math.max(1, finding.line ?? 1) },
-          },
-        },
-      ],
-      partialFingerprints: {
-        "openpitstopFindingId/v1": finding.id,
-        ...(finding.fingerprint ? { "openpitstopContentHash/v1": finding.fingerprint } : {}),
-      },
-      ...(suppression
-        ? {
-            suppressions: [
-              {
-                kind: "external",
-                status: "accepted",
-                justification: `${suppression.kind}: ${suppression.reason}${suppression.expiresAt ? ` (expires ${suppression.expiresAt})` : ""}`,
-              },
-            ],
-          }
-        : {}),
-      properties: {
-        severity: finding.severity,
-        confidence: finding.confidence ?? "unknown",
-        sourceTool: finding.sourceTool ?? "unknown",
-        reachability: finding.reachability ?? "unknown",
-        verificationStatus: suppression ? "unproven" : finding.verificationStatus ?? "unproven",
-        category: finding.category,
-        cwe: cwe.id,
-        owasp: cwe.owasp,
-        "security-severity": (SEV_NUM[finding.severity] ?? 0).toFixed(1),
-        suppressed: Boolean(suppression),
-        suppressionKind: suppression?.kind,
-        ...(finding.risk
-          ? {
-              riskLevel: finding.risk.level,
-              riskScore: finding.risk.score,
-              riskReasons: finding.risk.reasons,
-            }
-          : {}),
-      },
-    });
+    registerRule(ruleMap, finding, cwe, ruleId, resultLevel);
+    results.push(buildSarifResult(finding, ruleMap, repo, cwe, ruleId, resultLevel));
   }
 
-  return {
+  return redactDeep({
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
     runs: [
@@ -360,5 +278,151 @@ export function buildSarif(repo: string, model: ReportModel, opts: SarifOptions 
         results,
       },
     ],
+  });
+}
+
+function cweFor(finding: RawFinding): { id: string; name: string; owasp?: string } {
+  return CWE[finding.category] ?? CWE[finding.type] ?? { id: "CWE-other", name: prettify(finding.category) };
+}
+
+function registerRule(
+  ruleMap: Map<string, { rule: any; index: number }>,
+  finding: RawFinding,
+  cwe: { id: string; name: string; owasp?: string },
+  ruleId: string,
+  resultLevel: ReturnType<typeof level>,
+): void {
+  const existingRule = ruleMap.get(ruleId);
+  if (existingRule) {
+    updateExistingRule(existingRule.rule, finding, resultLevel);
+    return;
+  }
+  ruleMap.set(ruleId, { rule: buildRule(finding, cwe, ruleId, resultLevel), index: ruleMap.size });
+}
+
+function updateExistingRule(rule: any, finding: RawFinding, resultLevel: ReturnType<typeof level>): void {
+  const levelRank: Record<string, number> = { none: 4, note: 3, warning: 2, error: 1 };
+  if ((levelRank[resultLevel] ?? 4) < (levelRank[rule.defaultConfiguration.level] ?? 4)) {
+    rule.defaultConfiguration.level = resultLevel;
+  }
+  rule.properties["security-severity"] = Math.max(
+    Number(rule.properties["security-severity"] ?? 0),
+    SEV_NUM[finding.severity] ?? 0,
+  ).toFixed(1);
+}
+
+function buildRule(
+  finding: RawFinding,
+  cwe: { id: string; name: string; owasp?: string },
+  ruleId: string,
+  resultLevel: ReturnType<typeof level>,
+) {
+  return {
+    id: ruleId,
+    name: cwe.name,
+    shortDescription: { text: cwe.name },
+    fullDescription: { text: `${cwe.name}. ${finding.impact ?? ""}`.trim() },
+    help: {
+      text: finding.impact ?? "Review the finding evidence and apply the smallest safe correction.",
+      markdown: [
+        `**${cwe.name}**`,
+        "",
+        finding.impact ?? "",
+        "",
+        `Reference: ${cwe.id}${cwe.owasp ? ` · OWASP ${cwe.owasp}` : ""}`,
+      ].join("\n"),
+    },
+    helpUri: "https://github.com/Krish-1507/OpenPitStop#the-pen-test",
+    defaultConfiguration: { level: resultLevel },
+    properties: {
+      tags: ["security", cwe.id, ...(cwe.owasp ? [`owasp-${cwe.owasp}`] : [])],
+      category: finding.category,
+      cwe: cwe.id,
+      owasp: cwe.owasp,
+      "security-severity": (SEV_NUM[finding.severity] ?? 0).toFixed(1),
+      precision: finding.confidence === "proven" ? "very-high" : finding.confidence === "indicated" ? "medium" : "low",
+    },
+  };
+}
+
+function buildSarifResult(
+  finding: RawFinding,
+  ruleMap: Map<string, { rule: any; index: number }>,
+  repo: string,
+  cwe: { id: string; name: string; owasp?: string },
+  ruleId: string,
+  resultLevel: ReturnType<typeof level>,
+) {
+  const suppression = finding.suppression;
+  const uri = resultUri(repo, finding.file);
+  return {
+    ruleId,
+    ruleIndex: ruleMap.get(ruleId)!.index,
+    level: suppression ? "none" : resultLevel,
+    message: { text: finding.description },
+    locations: [
+      {
+        physicalLocation: {
+          artifactLocation: { uri, uriBaseId: "%SRCROOT%" },
+          region: { startLine: Math.max(1, finding.line ?? 1) },
+        },
+      },
+    ],
+    partialFingerprints: partialFingerprintsField(finding),
+    ...suppressionsField(suppression),
+    properties: resultProperties(finding, cwe, suppression),
+  };
+}
+
+function resultUri(repo: string, file: string | undefined): string {
+  if (!file) return ".";
+  return path.relative(repo, path.resolve(repo, file)).replace(/\\/g, "/");
+}
+
+function partialFingerprintsField(finding: RawFinding): Record<string, string> {
+  return {
+    "openpitstopFindingId/v1": finding.id,
+    ...(finding.fingerprint ? { "openpitstopContentHash/v1": finding.fingerprint } : {}),
+  };
+}
+
+function suppressionsField(suppression: RawFinding["suppression"]): { suppressions?: unknown[] } {
+  if (!suppression) return {};
+  const expires = suppression.expiresAt ? ` (expires ${suppression.expiresAt})` : "";
+  return {
+    suppressions: [
+      {
+        kind: "external",
+        status: "accepted",
+        justification: `${suppression.kind}: ${suppression.reason}${expires}`,
+      },
+    ],
+  };
+}
+
+function resultProperties(
+  finding: RawFinding,
+  cwe: { id: string; name: string; owasp?: string },
+  suppression: RawFinding["suppression"],
+): Record<string, unknown> {
+  return {
+    severity: finding.severity,
+    confidence: finding.confidence ?? "unknown",
+    sourceTool: finding.sourceTool ?? "unknown",
+    reachability: finding.reachability ?? "unknown",
+    verificationStatus: suppression ? "unproven" : finding.verificationStatus ?? "unproven",
+    category: finding.category,
+    cwe: cwe.id,
+    owasp: cwe.owasp,
+    "security-severity": (SEV_NUM[finding.severity] ?? 0).toFixed(1),
+    suppressed: Boolean(suppression),
+    suppressionKind: suppression?.kind,
+    ...(finding.risk
+      ? {
+          riskLevel: finding.risk.level,
+          riskScore: finding.risk.score,
+          riskReasons: finding.risk.reasons,
+        }
+      : {}),
   };
 }

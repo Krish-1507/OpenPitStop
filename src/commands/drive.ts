@@ -6,7 +6,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { execa } from "execa";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { loadScan, repro } from "../repro/index.js";
 import { resolveFinding, findingIdFor, ledgerFindingId } from "../repro/ids.js";
 import { loadPenLatest, resolvePenFinding } from "../pen/store.js";
@@ -19,6 +19,7 @@ import { runLedgerAnalyzer } from "../analyzers/ledger/index.js";
 import { runVerify } from "./verify.js";
 import { computeNext, celebrateCard, printNextCard } from "./next.js";
 import type { ScanIssue } from "../analyzers/types.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * `pitstop drive <finding-id>` — hand a finding to YOUR agent, then verify.
@@ -48,8 +49,7 @@ const cliPath = fileURLToPath(new URL("../cli.js", import.meta.url));
  */
 function commandExists(bin: string): boolean {
   try {
-    if (process.platform === "win32") execSync(`where ${bin}`, { stdio: "ignore" });
-    else execSync(`command -v ${bin}`, { stdio: "ignore" });
+    execFileSync(process.platform === "win32" ? "where" : "which", [bin], { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -80,47 +80,72 @@ function resolveAgentCmd(provided?: string): { cmd: string; detected?: string } 
  * analyzer — fall back to the repro gate). This is what lets `drive` verify fixes
  * for a11y / devex / security findings, not just runtime repro-able ones.
  */
+async function securityStillHas(repo: string, finding: Finding): Promise<boolean> {
+  const r = await analyzeSecurity(repo);
+  return (r.issues ?? []).some((i) => findingIdFor("security", i.type, i.file, i.description) === finding.id);
+}
+
+function a11yStillHas(repo: string, finding: Finding): boolean {
+  const r = analyzeAccessibility(repo);
+  return (r.issues ?? []).some((i) => findingIdFor("a11y", i.type, i.file, i.description) === finding.id);
+}
+
+function devexStillHas(repo: string, finding: Finding): boolean {
+  const r = analyzeDevex(repo);
+  return (r.unusedExports ?? []).some((i) => findingIdFor("devex", i.type, i.file, i.description) === finding.id);
+}
+
+function duplicationStillHas(repo: string, finding: Finding): boolean {
+  const r = analyzeDuplication(repo);
+  return (r.clones ?? []).some(
+    (c) => findingIdFor("duplication", "duplication", c.files[0], `${c.lines}`) === finding.id,
+  );
+}
+
+async function reliabilityStillHas(repo: string, finding: Finding): Promise<boolean> {
+  // runs:1 keeps the acceptance re-check cheap; race-smell greps still run.
+  const r = await analyzeReliability(repo, { runs: 1 });
+  const flaky = (r.flakyTests ?? []).some((f) => findingIdFor("reliability", "flaky-test", f.file, f.name) === finding.id);
+  const race = (r.raceSmells ?? []).some(
+    (i) => findingIdFor("reliability", "race-condition", i.file, i.description) === finding.id,
+  );
+  return flaky || race;
+}
+
+async function ledgerStillHas(repo: string, finding: Finding): Promise<boolean | null> {
+  // Ledger analysis boots the app and fires live traffic — only re-run it when the
+  // user already opted in via `pitstop scan --ledger` (a ledger baseline exists).
+  const base = loadScan(repo);
+  if (!base?.ledger?.evidence?.length) return null;
+  const r = await runLedgerAnalyzer(repo);
+  return (r.evidence ?? []).some((e) => ledgerFindingId(e) === finding.id);
+}
+
+async function freshScanForSource(repo: string, finding: Finding): Promise<boolean | null> {
+  switch (finding.source) {
+    case "security":
+      return securityStillHas(repo, finding);
+    case "a11y":
+      return a11yStillHas(repo, finding);
+    case "devex":
+      return devexStillHas(repo, finding);
+    case "duplication":
+      return duplicationStillHas(repo, finding);
+    case "reliability":
+      return reliabilityStillHas(repo, finding);
+    case "ledger":
+      return ledgerStillHas(repo, finding);
+    default:
+      return null;
+  }
+}
+
 async function freshScanStillHas(repo: string, finding: Finding): Promise<boolean | null> {
   try {
-    if (finding.source === "security") {
-      const r = await analyzeSecurity(repo);
-      return (r.issues ?? []).some((i) => findingIdFor("security", i.type, i.file, i.description) === finding.id);
-    }
-    if (finding.source === "a11y") {
-      const r = analyzeAccessibility(repo);
-      return (r.issues ?? []).some((i) => findingIdFor("a11y", i.type, i.file, i.description) === finding.id);
-    }
-    if (finding.source === "devex") {
-      const r = analyzeDevex(repo);
-      return (r.unusedExports ?? []).some((i) => findingIdFor("devex", i.type, i.file, i.description) === finding.id);
-    }
-    if (finding.source === "duplication") {
-      const r = analyzeDuplication(repo);
-      return (r.clones ?? []).some(
-        (c) => findingIdFor("duplication", "duplication", c.files[0], `${c.lines}`) === finding.id,
-      );
-    }
-    if (finding.source === "reliability") {
-      // runs:1 keeps the acceptance re-check cheap; race-smell greps still run.
-      const r = await analyzeReliability(repo, { runs: 1 });
-      const flaky = (r.flakyTests ?? []).some((f) => findingIdFor("reliability", "flaky-test", f.file, f.name) === finding.id);
-      const race = (r.raceSmells ?? []).some(
-        (i) => findingIdFor("reliability", "race-condition", i.file, i.description) === finding.id,
-      );
-      return flaky || race;
-    }
-    if (finding.source === "ledger") {
-      // Ledger analysis boots the app and fires live traffic — only re-run it when the
-      // user already opted in via `pitstop scan --ledger` (a ledger baseline exists).
-      const base = loadScan(repo);
-      if (!base?.ledger?.evidence?.length) return null;
-      const r = await runLedgerAnalyzer(repo);
-      return (r.evidence ?? []).some((e) => ledgerFindingId(e) === finding.id);
-    }
+    return await freshScanForSource(repo, finding);
   } catch {
     return null;
   }
-  return null;
 }
 
 const DRIVEN_PATH = (repo: string) => path.join(repo, ".pitstop", "driven.json");
@@ -213,6 +238,23 @@ interface DriveResult {
   trajectory: string[];
 }
 
+type ReproOutcome = Awaited<ReturnType<typeof repro>>;
+type VerifyOutcome = Awaited<ReturnType<typeof runVerify>>;
+
+function reproOutcomeText(ran: boolean, r: ReproOutcome): string {
+  if (!ran) return "unavailable (" + (r.reason ?? r.status) + ")";
+  return r.ran?.passed ? "passed" : "still FAILS";
+}
+
+function driveFailureLine(ran: boolean, r: ReproOutcome, still: boolean | null, v: VerifyOutcome): string {
+  const stillTxt =
+    still === null ? "re-scan n/a for this source" : still ? "finding still present in re-scan" : "finding gone from re-scan";
+  return (
+    `repro ${reproOutcomeText(ran, r)}${still ? "; " + stillTxt : ""}` +
+    ` · pitstop verify exited ${v.exitCode} (risk ${v.risk}, integrity ${v.integrity.verdict})`
+  );
+}
+
 /**
  * Loop the agent + acceptance gate on a single finding until it is verified solved
  * or attempts run out. Each failed attempt's evidence is fed back into the next
@@ -259,12 +301,8 @@ async function loopDriveFinding(
       return { solved: true, attempts: attempt, trajectory };
     }
 
-    const stillTxt =
-      still === null ? "re-scan n/a for this source" : still ? "finding still present in re-scan" : "finding gone from re-scan";
     const previousFailure = lastFailure;
-    lastFailure =
-      `repro ${ran ? (r.ran?.passed ? "passed" : "still FAILS") : "unavailable (" + (r.reason ?? r.status) + ")"}${still ? "; " + stillTxt : ""}` +
-      ` · pitstop verify exited ${v.exitCode} (risk ${v.risk}, integrity ${v.integrity.verdict})`;
+    lastFailure = driveFailureLine(ran, r, still, v);
     trajectory.push(`attempt ${attempt}: agent exited ${agentCode} → ${lastFailure}`);
     if (agentCode !== 0 || previousFailure === lastFailure) return { solved: false, attempts: attempt, lastFailure, trajectory };
     console.log(chalk.yellow(`  ${lastFailure}\n  feeding evidence back into the next attempt…\n`));
@@ -338,6 +376,90 @@ async function runPitstop(repo: string, args: string[]): Promise<number> {
   }
 }
 
+type NextPlanStep = ReturnType<typeof computeNext>["plan"][number];
+
+function isActionableStep(step: { command: string }): boolean {
+  return (
+    step.command.startsWith("pitstop drive") ||
+    step.command.startsWith("pitstop pen") ||
+    step.command.startsWith("pitstop lockfile")
+  );
+}
+
+type Paint = (text: string) => string;
+type PaintFor = (ok: boolean) => Paint;
+
+function renderDriveLoopBox(findingId: string, res: DriveResult, ok: boolean, paintFor: PaintFor): string {
+  return redactText(boxen(
+    `${paintFor(ok)("DRIVE " + (ok ? "SOLVED" : "NOT SOLVED"))} — ${findingId}\n\n` +
+      res.trajectory.map((t) => `  ${t}`).join("\n") +
+      (ok ? "" : `\n\nnext: re-run \`pitstop drive ${findingId}\` or fix by hand.`),
+    {
+      title: ` PITSTOP — Drive ${findingId} `,
+      titleAlignment: "center",
+      borderStyle: "round",
+      padding: 1,
+      borderColor: ok ? "green" : "red",
+    },
+  ));
+}
+
+async function refreshDriveBaseline(repo: string, round: number): Promise<"fixed" | "none" | "retry"> {
+  // Only verify/gate/report remain — refresh the baseline so the score reflects
+  // the fixes, then re-evaluate (avoids acting on a stale scan).
+  console.log(chalk.cyan(`\n[round ${round + 1}] no fixable steps left in plan — refreshing baseline (pitstop scan)…\n`));
+  await runPitstop(repo, ["scan", repo]);
+  const s2 = computeNext(repo);
+  if (s2.fullyFixed) {
+    await celebrateCard();
+    return "fixed";
+  }
+  const stillNoFix = s2.plan.every((p) => !isActionableStep(p));
+  if (stillNoFix) {
+    console.log(chalk.yellow(`\nNo auto-fixable steps remain — running verify, then handing back to you.\n`));
+    await runPitstop(repo, ["verify", repo]);
+    await printNextCard(repo);
+    return "none";
+  }
+  return "retry";
+}
+
+async function runDrivePlanStep(
+  repo: string,
+  step: NextPlanStep,
+  paint: PaintFor,
+  round: number,
+  agentCmd: string,
+  maxAttempts: number,
+  budget: AgentBudget,
+): Promise<boolean> {
+  if (step.command.startsWith("pitstop drive")) {
+    const id = step.findingId ?? step.command.split(/\s+/)[2];
+    if (!id) return true;
+    const resolved = resolveById(repo, id);
+    if (!resolved) {
+      console.log(chalk.yellow(`finding "${id}" not found — skipping.\n`));
+      markDriven(repo, id);
+      return true;
+    }
+    const res = await loopDriveFinding(repo, resolved.finding, resolved.fromPen, resolved.reproHint, agentCmd, maxAttempts, budget);
+    const ok = res.solved;
+    console.log(renderDriveLoopBox(resolved.finding.id, res, ok, paint));
+    return ok;
+  }
+  if (step.command.startsWith("pitstop pen")) {
+    console.log(chalk.cyan(`\n[round ${round + 1}] ${step.command}\n`));
+    await runPitstop(repo, ["pen", "--fix", repo]);
+    return true;
+  }
+  if (step.command.startsWith("pitstop lockfile")) {
+    console.log(chalk.cyan(`\n[round ${round + 1}] ${step.command}\n`));
+    await runPitstop(repo, ["lockfile", repo]);
+    return true;
+  }
+  return true;
+}
+
 /**
  * No-id mode: drive the entire repo to fully-fixed. Repeatedly run the next command
  * from `pitstop next`, looping each `pitstop drive <id>` until verified, until the
@@ -353,78 +475,123 @@ async function driveRepoLoop(repo: string, agentCmd: string, maxAttempts: number
       await celebrateCard();
       return true;
     }
-    const actionable = s.plan.filter(
-      (p) =>
-        p.command.startsWith("pitstop drive") ||
-        p.command.startsWith("pitstop pen") ||
-        p.command.startsWith("pitstop lockfile"),
-    );
+    const actionable = s.plan.filter(isActionableStep);
     if (actionable.length === 0) {
-      // Only verify/gate/report remain — refresh the baseline so the score reflects
-      // the fixes, then re-evaluate (avoids acting on a stale scan).
-      console.log(chalk.cyan(`\n[round ${round + 1}] no fixable steps left in plan — refreshing baseline (pitstop scan)…\n`));
-      await runPitstop(repo, ["scan", repo]);
-      const s2 = computeNext(repo);
-      if (s2.fullyFixed) {
-        await celebrateCard();
-        return true;
-      }
-      const stillNoFix = s2.plan.every(
-        (p) =>
-          !p.command.startsWith("pitstop drive") &&
-          !p.command.startsWith("pitstop pen") &&
-          !p.command.startsWith("pitstop lockfile"),
-      );
-      if (stillNoFix) {
-        console.log(chalk.yellow(`\nNo auto-fixable steps remain — running verify, then handing back to you.\n`));
-        await runPitstop(repo, ["verify", repo]);
-        await printNextCard(repo);
-        return false;
-      }
+      const status = await refreshDriveBaseline(repo, round);
+      if (status === "fixed") return true;
+      if (status === "none") return false;
       continue;
     }
-
-    const step = actionable[0];
-    if (step.command.startsWith("pitstop drive")) {
-      const id = step.findingId ?? step.command.split(/\s+/)[2];
-      if (!id) continue;
-      const resolved = resolveById(repo, id);
-      if (!resolved) {
-        console.log(chalk.yellow(`finding "${id}" not found — skipping.\n`));
-        markDriven(repo, id);
-        continue;
-      }
-      const res = await loopDriveFinding(repo, resolved.finding, resolved.fromPen, resolved.reproHint, agentCmd, maxAttempts, budget);
-      const ok = res.solved;
-      console.log(
-        boxen(
-          `${paint(ok)("DRIVE " + (ok ? "SOLVED" : "NOT SOLVED"))} — ${resolved.finding.id}\n\n` +
-            res.trajectory.map((t) => `  ${t}`).join("\n") +
-            (ok ? "" : `\n\nnext: re-run \`pitstop drive ${resolved.finding.id}\` or fix by hand.`),
-          {
-            title: ` PITSTOP — Drive ${resolved.finding.id} `,
-            titleAlignment: "center",
-            borderStyle: "round",
-            padding: 1,
-            borderColor: ok ? "green" : "red",
-          },
-        ),
-      );
-      if (!ok) {
-        process.exitCode = 1;
-        return false;
-      }
-    } else if (step.command.startsWith("pitstop pen")) {
-      console.log(chalk.cyan(`\n[round ${round + 1}] ${step.command}\n`));
-      await runPitstop(repo, ["pen", "--fix", repo]);
-    } else if (step.command.startsWith("pitstop lockfile")) {
-      console.log(chalk.cyan(`\n[round ${round + 1}] ${step.command}\n`));
-      await runPitstop(repo, ["lockfile", repo]);
+    const ok = await runDrivePlanStep(repo, actionable[0], paint, round, agentCmd, maxAttempts, budget);
+    if (!ok) {
+      process.exitCode = 1;
+      return false;
     }
   }
   console.log(chalk.yellow(`\nReached round cap without a fully-fixed repo — review the remaining plan:\n`));
   await printNextCard(repo);
   return false;
+}
+
+interface DriveActionOptions {
+  agent?: string;
+  maxAttempts?: string;
+  maxAgentCalls?: string;
+  maxSeconds?: string;
+  maxPromptChars?: string;
+  maxCostUsd?: string;
+}
+
+function parseDriveLimits(repo: string, options: DriveActionOptions): { maxAttempts: number; budget: AgentBudget } {
+  const maxAttempts = positiveLimit(options.maxAttempts ?? 3, "max-attempts");
+  const budget = new AgentBudget(repo, { ...DEFAULT_AGENT_LIMITS,
+    maxCalls: positiveLimit(options.maxAgentCalls ?? 3, "max-agent-calls"),
+    maxSeconds: positiveLimit(options.maxSeconds ?? 600, "max-seconds"),
+    maxPromptChars: positiveLimit(options.maxPromptChars ?? 48000, "max-prompt-chars"),
+    ...(options.maxCostUsd !== undefined ? { maxCostUsd: positiveLimit(options.maxCostUsd, "max-cost-usd", false) } : {}),
+  });
+  return { maxAttempts, budget };
+}
+
+function renderNoAgentBox(findingId?: string): string {
+  return redactText(boxen(
+    `pitstop drive${findingId ? " " + findingId : ""}\n\n` +
+      `${chalk.yellow("no agent command configured")}\n\n` +
+      `OpenPitStop auto-looked for claude / codex / opencode / aider / gemini on your PATH and found none.\n` +
+      `Pass one with --agent (use {prompt} as the placeholder) or export PITSTOP_AGENT.\n\n` +
+      `Examples:\n` +
+      `  --agent 'claude -p "{prompt}"'\n` +
+      `  --agent 'codex exec -- "{prompt}"'\n` +
+      `  --agent 'opencode run "{prompt}"'`,
+    {
+      title: " PITSTOP — Drive ",
+      titleAlignment: "center",
+      borderStyle: "round",
+      padding: 1,
+      borderColor: "yellow",
+    },
+  ));
+}
+
+function renderSingleDriveBox(findingId: string, res: DriveResult, ok: boolean): string {
+  const paint = ok ? chalk.green : chalk.red;
+  return redactText(boxen(
+    `${paint(ok ? "VERIFIED — finding solved" : "NOT VERIFIED — finding still live")}\n\n` +
+      res.trajectory.map((t) => `  ${t}`).join("\n") +
+      (ok
+        ? "\n\nthe repro now passes (or verify is clean) — the fix holds."
+        : `\n\nnext: re-run \`pitstop drive ${findingId}\` (it loops) or fix by hand.`),
+    {
+      title: ` PITSTOP — Drive ${findingId} `,
+      titleAlignment: "center",
+      borderStyle: "round",
+      padding: 1,
+      borderColor: ok ? "green" : "red",
+    },
+  ));
+}
+
+async function driveAction(
+  findingId: string | undefined,
+  repoArg: string,
+  options: DriveActionOptions,
+): Promise<void> {
+  const repo = path.resolve(repoArg);
+  let maxAttempts: number;
+  let budget: AgentBudget;
+  try {
+    ({ maxAttempts, budget } = parseDriveLimits(repo, options));
+  } catch (error) {
+    console.error(String(error));
+    process.exitCode = 2;
+    return;
+  }
+  const agent = resolveAgentCmd(options.agent);
+  const agentCmd = agent.cmd;
+  if (!agentCmd) {
+    console.log(renderNoAgentBox(findingId));
+    return;
+  }
+  if (agent.detected) console.log(chalk.dim(`(auto-detected agent: ${agent.detected})\n`));
+
+  try { budget.acquire(); } catch (error) { console.error(String(error)); process.exitCode = 2; return; }
+  try {
+    // No id → drive the whole repo to fully-fixed.
+    if (!findingId) {
+      const ok = await driveRepoLoop(repo, agentCmd, maxAttempts, budget);
+      process.exitCode = ok ? 0 : 1;
+      return;
+    }
+    const resolved = resolveById(repo, findingId);
+    if (!resolved) {
+      console.log(chalk.yellow(`\nfinding "${findingId}" not found in scan-latest.json or pen-latest.json\n`));
+      return;
+    }
+    const res = await loopDriveFinding(repo, resolved.finding, resolved.fromPen, resolved.reproHint, agentCmd, maxAttempts, budget);
+    const ok = res.solved;
+    console.log(renderSingleDriveBox(findingId, res, ok));
+    process.exitCode = ok ? 0 : 1;
+  } finally { budget.release(); }
 }
 
 export const drive = new Command("drive")
@@ -440,96 +607,6 @@ export const drive = new Command("drive")
   .option("--max-seconds <n>", "shared agent session deadline in seconds", "600")
   .option("--max-prompt-chars <n>", "total prompt characters sent across ALL calls", "48000")
   .option("--max-cost-usd <amount>", "provider-enforced dollar ceiling (Claude print mode only; other providers refuse)")
-  .action(
-    async (
-      findingId: string | undefined,
-      repoArg: string,
-      options: { agent?: string; maxAttempts?: string; maxAgentCalls?: string; maxSeconds?: string; maxPromptChars?: string; maxCostUsd?: string },
-    ) => {
-      const repo = path.resolve(repoArg);
-      let maxAttempts: number;
-      let budget: AgentBudget;
-      try {
-        maxAttempts = positiveLimit(options.maxAttempts ?? 3, "max-attempts");
-        budget = new AgentBudget(repo, { ...DEFAULT_AGENT_LIMITS,
-          maxCalls: positiveLimit(options.maxAgentCalls ?? 3, "max-agent-calls"),
-          maxSeconds: positiveLimit(options.maxSeconds ?? 600, "max-seconds"),
-          maxPromptChars: positiveLimit(options.maxPromptChars ?? 48000, "max-prompt-chars"),
-          ...(options.maxCostUsd !== undefined ? { maxCostUsd: positiveLimit(options.maxCostUsd, "max-cost-usd", false) } : {}),
-        });
-      } catch (error) { console.error(String(error)); process.exitCode = 2; return; }
-      const agent = resolveAgentCmd(options.agent);
-      const agentCmd = agent.cmd;
-
-      if (!agentCmd) {
-        console.log(
-          boxen(
-            `pitstop drive${findingId ? " " + findingId : ""}\n\n` +
-              `${chalk.yellow("no agent command configured")}\n\n` +
-              `OpenPitStop auto-looked for claude / codex / opencode / aider / gemini on your PATH and found none.\n` +
-              `Pass one with --agent (use {prompt} as the placeholder) or export PITSTOP_AGENT.\n\n` +
-              `Examples:\n` +
-              `  --agent 'claude -p "{prompt}"'\n` +
-              `  --agent 'codex exec -- "{prompt}"'\n` +
-              `  --agent 'opencode run "{prompt}"'`,
-            {
-              title: " PITSTOP — Drive ",
-              titleAlignment: "center",
-              borderStyle: "round",
-              padding: 1,
-              borderColor: "yellow",
-            },
-          ),
-        );
-        return;
-      }
-      if (agent.detected) console.log(chalk.dim(`(auto-detected agent: ${agent.detected})\n`));
-
-      try { budget.acquire(); } catch (error) { console.error(String(error)); process.exitCode = 2; return; }
-      try {
-      // No id → drive the whole repo to fully-fixed.
-      if (!findingId) {
-        const ok = await driveRepoLoop(repo, agentCmd, maxAttempts, budget);
-        process.exitCode = ok ? 0 : 1;
-        return;
-      }
-
-      const resolved = resolveById(repo, findingId);
-      if (!resolved) {
-        console.log(chalk.yellow(`\nfinding "${findingId}" not found in scan-latest.json or pen-latest.json\n`));
-        return;
-      }
-
-      const res = await loopDriveFinding(
-        repo,
-        resolved.finding,
-        resolved.fromPen,
-        resolved.reproHint,
-        agentCmd,
-        maxAttempts,
-        budget,
-      );
-      const ok = res.solved;
-      const paint = ok ? chalk.green : chalk.red;
-      console.log(
-        boxen(
-          `${paint(ok ? "VERIFIED — finding solved" : "NOT VERIFIED — finding still live")}\n\n` +
-            res.trajectory.map((t) => `  ${t}`).join("\n") +
-            (ok
-              ? "\n\nthe repro now passes (or verify is clean) — the fix holds."
-              : `\n\nnext: re-run \`pitstop drive ${findingId}\` (it loops) or fix by hand.`),
-          {
-            title: ` PITSTOP — Drive ${findingId} `,
-            titleAlignment: "center",
-            borderStyle: "round",
-            padding: 1,
-            borderColor: ok ? "green" : "red",
-          },
-        ),
-      );
-      process.exitCode = ok ? 0 : 1;
-      } finally { budget.release(); }
-    },
-  );
+  .action(driveAction);
 
 export default drive;

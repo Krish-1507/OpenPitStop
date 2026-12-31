@@ -4,7 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { loadHistory } from "../report/format.js";
 import { computeScore, gradeColor } from "../report/score.js";
-import type { ScanResult } from "../analyzers/types.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * `pitstop trends` — turn the .pitstop/scan-*.json history into sparklines.
@@ -115,12 +115,12 @@ export const trends = new Command("trends")
     }
 
     console.log(
-      boxen(lines.join("\n"), {
+      redactText(boxen(lines.join("\n"), {
         title: " PITSTOP — Trends ",
         titleAlignment: "center",
         borderStyle: "double",
         padding: 1,
         borderColor: "cyan",
-      }),
+      })),
     );
   });

@@ -64,80 +64,81 @@ const METHOD_OF = (m: string): string => {
   return u;
 };
 
-/** Discover routes in one source file by its extension. */
-export function findRoutesInFile(content: string, ext: string): RouteMatch[] {
+interface ExtractedRoute {
+  method: string;
+  path: string;
+}
+
+type RouteExtractor = (m: RegExpExecArray) => ExtractedRoute | null;
+
+interface RouteScanConfig {
+  re: RegExp;
+  extract: RouteExtractor;
+}
+
+function simpleRoute(m: RegExpExecArray): ExtractedRoute {
+  return { method: m[1].toUpperCase(), path: m[3] };
+}
+
+function pythonRoute(m: RegExpExecArray): ExtractedRoute | null {
+  if (m[3]) return { method: m[1] === "route" ? "POST" : m[1].toUpperCase(), path: m[3] };
+  if (m[5]) return { method: "POST", path: m[5] };
+  return null;
+}
+
+function goRoute(m: RegExpExecArray): ExtractedRoute | null {
+  const p = m[3] || m[6] || "";
+  if (!p) return null;
+  return { method: METHOD_OF(m[1] || m[4] || ""), path: p };
+}
+
+function rustRoute(m: RegExpExecArray): ExtractedRoute | null {
+  const p = m[2] || m[6] || "";
+  if (!p) return null;
+  const method = m[3] || m[4] || "GET";
+  return { method: METHOD_OF(method), path: p };
+}
+
+function javaRoute(m: RegExpExecArray): ExtractedRoute {
+  return { method: m[1].toUpperCase().replace(/MAPPING$/, ""), path: m[3] };
+}
+
+function csRoute(m: RegExpExecArray): ExtractedRoute {
+  const u = m[1].toUpperCase();
+  return { method: u === "ROUTE" ? "GET" : u.replace(/^HTTP/, ""), path: m[3] };
+}
+
+function scanRoutes(content: string, config: RouteScanConfig): RouteMatch[] {
   const routes: RouteMatch[] = [];
+  config.re.lastIndex = 0;
   let m: RegExpExecArray | null;
-  switch (ext) {
-    case ".js":
-    case ".jsx":
-    case ".ts":
-    case ".tsx":
-    case ".mjs":
-    case ".cjs":
-      JS_ROUTE_RE.lastIndex = 0;
-      while ((m = JS_ROUTE_RE.exec(content)) !== null) {
-        routes.push({ method: m[1].toUpperCase(), path: m[3], line: lineOf(content, m.index + m[0].length) });
-      }
-      break;
-    case ".py":
-      PY_ROUTE_RE.lastIndex = 0;
-      while ((m = PY_ROUTE_RE.exec(content)) !== null) {
-        if (m[3]) {
-          routes.push({
-            method: m[1] === "route" ? "POST" : m[1].toUpperCase(),
-            path: m[3],
-            line: lineOf(content, m.index + m[0].length),
-          });
-        } else if (m[5]) {
-          routes.push({ method: "POST", path: m[5], line: lineOf(content, m.index + m[0].length) });
-        }
-      }
-      break;
-    case ".go":
-      GO_ROUTE_RE.lastIndex = 0;
-      while ((m = GO_ROUTE_RE.exec(content)) !== null) {
-        const method = m[1] || m[4] || "";
-        const p = m[3] || m[6] || "";
-        if (p) routes.push({ method: METHOD_OF(method), path: p, line: lineOf(content, m.index + m[0].length) });
-      }
-      break;
-    case ".rs":
-      RS_ROUTE_RE.lastIndex = 0;
-      while ((m = RS_ROUTE_RE.exec(content)) !== null) {
-        const method = m[3] || m[4] || "GET";
-        const p = m[2] || m[6] || "";
-        if (p) routes.push({ method: METHOD_OF(method), path: p, line: lineOf(content, m.index + m[0].length) });
-      }
-      break;
-    case ".java":
-    case ".kt":
-      JAVA_ROUTE_RE.lastIndex = 0;
-      while ((m = JAVA_ROUTE_RE.exec(content)) !== null) {
-        routes.push({
-          method: m[1].toUpperCase().replace(/MAPPING$/, ""),
-          path: m[3],
-          line: lineOf(content, m.index + m[0].length),
-        });
-      }
-      break;
-    case ".cs":
-      CS_ROUTE_RE.lastIndex = 0;
-      while ((m = CS_ROUTE_RE.exec(content)) !== null) {
-        const u = m[1].toUpperCase();
-        routes.push({
-          method: u === "ROUTE" ? "GET" : u.replace(/^HTTP/, ""),
-          path: m[3],
-          line: lineOf(content, m.index + m[0].length),
-        });
-      }
-      break;
-    case ".dart":
-      DART_ROUTE_RE.lastIndex = 0;
-      while ((m = DART_ROUTE_RE.exec(content)) !== null) {
-        routes.push({ method: m[1].toUpperCase(), path: m[3], line: lineOf(content, m.index + m[0].length) });
-      }
-      break;
+  while ((m = config.re.exec(content)) !== null) {
+    const hit = config.extract(m);
+    if (hit) routes.push({ method: hit.method, path: hit.path, line: lineOf(content, m.index + m[0].length) });
   }
   return routes;
+}
+
+const JS_ROUTE_CONFIG: RouteScanConfig = { re: JS_ROUTE_RE, extract: simpleRoute };
+const DART_ROUTE_CONFIG: RouteScanConfig = { re: DART_ROUTE_RE, extract: simpleRoute };
+const ROUTE_SCANNERS = new Map<string, RouteScanConfig>([
+  [".js", JS_ROUTE_CONFIG],
+  [".jsx", JS_ROUTE_CONFIG],
+  [".ts", JS_ROUTE_CONFIG],
+  [".tsx", JS_ROUTE_CONFIG],
+  [".mjs", JS_ROUTE_CONFIG],
+  [".cjs", JS_ROUTE_CONFIG],
+  [".py", { re: PY_ROUTE_RE, extract: pythonRoute }],
+  [".go", { re: GO_ROUTE_RE, extract: goRoute }],
+  [".rs", { re: RS_ROUTE_RE, extract: rustRoute }],
+  [".java", { re: JAVA_ROUTE_RE, extract: javaRoute }],
+  [".kt", { re: JAVA_ROUTE_RE, extract: javaRoute }],
+  [".cs", { re: CS_ROUTE_RE, extract: csRoute }],
+  [".dart", DART_ROUTE_CONFIG],
+]);
+
+/** Discover routes in one source file by its extension. */
+export function findRoutesInFile(content: string, ext: string): RouteMatch[] {
+  const config = ROUTE_SCANNERS.get(ext);
+  return config ? scanRoutes(content, config) : [];
 }

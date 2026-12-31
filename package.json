@@ -2,7 +2,7 @@
   "name": "openpitstop",
   "version": "1.15.0",
   "description": "Repo-aware engineering workflows for coding CLIs: understand, plan, check architecture, test security, and verify changes with local evidence.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Krish-1507",
   "keywords": [
     "cli",
@@ -33,6 +33,7 @@
     "README.md",
     "PRIVACY.md",
     "LICENSE",
+    "NOTICE",
     "docs/release-controls.md",
     "docs/first-run.md",
     "docs/languages.md",
@@ -42,7 +43,9 @@
     "docs/benchmark.md",
     "docs/mcp.md",
     "docs/media/launch-poster.jpg",
-    "docs/real-world-readiness.md"
+    "docs/real-world-readiness.md",
+    "docs/adoption.md",
+    "docs/product-focus.md"
   ],
   "engines": {
     "node": ">=22"
@@ -62,10 +65,13 @@
     "mcp:smoke": "node scripts/mcp-smoke.mjs",
     "test": "node --import tsx --test \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src test",
     "release:check": "node scripts/release-check.mjs",
     "prepublishOnly": "npm run build",
     "bench:external": "node --import tsx src/cli.ts bench-external bench/external",
-    "bench:external:strict": "node --import tsx src/cli.ts bench-external bench/external --strict"
+    "bench:external:strict": "node --import tsx src/cli.ts bench-external bench/external --strict",
+    "bench:scale": "node --import tsx scripts/scale-check.mjs",
+    "adoption:check": "node scripts/adoption-check.mjs"
   },
   "dependencies": {
     "@babel/parser": "^7.25.0",
@@ -80,6 +86,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "tsx": "^4.19.0"
+    "eslint": "^9.39.5",
+    "jscpd": "^5.4.4",
+    "tsx": "^4.19.0",
+    "typescript-eslint": "^8.77.0"
   }
 }

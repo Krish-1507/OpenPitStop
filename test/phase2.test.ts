@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { detectLanguage } from "../src/analyzers/util.js";
 import { LANGUAGE_ADAPTERS, adapterFor } from "../src/languages/adapters.js";
@@ -9,16 +8,7 @@ import { analyzeLanguages } from "../src/languages/index.js";
 import { buildAttackSurface } from "../src/languages/map.js";
 import { treeSitterUsableFor } from "../src/languages/parsers/treeSitter.js";
 import { renderLanguageAnalysis } from "../src/commands/languages.js";
-
-function tempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function write(repo: string, file: string, content: string): void {
-  const target = path.join(repo, file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, content, "utf8");
-}
+import { tempDir, writeFile as write } from "./helpers/initRepo.js";
 
 test("language adapters: requested families have markers or source evidence", () => {
   const ids = new Set<string>(LANGUAGE_ADAPTERS.map((adapter) => adapter.id));

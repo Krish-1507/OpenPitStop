@@ -8,6 +8,7 @@ import {
   checkAcceptanceEvidence,
 } from "../verify/acceptance.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 const MARK = (pass: boolean | null) =>
   pass === null ? chalk.yellow("?") : pass ? chalk.green("✓") : chalk.red("✗");
@@ -44,7 +45,7 @@ export const acceptanceVerify = new Command("acceptance-verify")
     result = sealAcceptanceResult(result);
 
     if (opts.json) {
-      console.log(JSON.stringify({
+      console.log(JSON.stringify(redactDeep({
         repo: result.repo,
         contract: { id: result.contractId, path: result.contractPath, hash: result.contractHash, external: result.contractExternal },
         candidate: { ref: result.candidateRef, sha: result.candidateSha },
@@ -57,7 +58,7 @@ export const acceptanceVerify = new Command("acceptance-verify")
         discriminative: result.discriminative,
         totalCriteria: result.totalCriteria,
         sealedPath: result.sealedPath,
-      }, null, 2));
+      }), null, 2));
     } else {
       const verified = result.evidence.filter((e) => e.pass === true).length;
       const lines: string[] = [`${chalk.bold("ACCEPTANCE")}`, ""];
@@ -72,24 +73,24 @@ export const acceptanceVerify = new Command("acceptance-verify")
       lines.push(`${chalk.bold("Evidence:")} ${verified}/${result.totalCriteria} criteria verified` +
         (result.baselineRef ? chalk.dim(` · ${result.discriminative} discriminate vs baseline ${result.baselineRef}`) : chalk.dim(" · no baseline supplied")));
       console.log(
-        boxen(lines.join("\n"), {
+        redactText(boxen(lines.join("\n"), {
           title: ` PITSTOP — ACCEPTANCE ${result.contractId} `,
           titleAlignment: "center",
           borderStyle: "round",
           padding: 1,
           borderColor: result.verdict === "SATISFIED" ? "green" : result.verdict === "NOT_SATISFIED" ? "red" : "yellow",
-        }),
+        })),
       );
       const color: any =
         result.verdict === "SATISFIED" ? "green" : result.verdict === "NOT_SATISFIED" ? "red" : "yellow";
       console.log(
-        boxen(
+        redactText(boxen(
           `${chalk.bold(result.verdict)}\n\n` +
-            result.reasons.map((r) => `· ${r}`).join("\n") +
-            (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`· ${n}`)).join("\n") : "") +
+            result.reasons.map((r) => `• ${r}`).join("\n") +
+            (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`• ${n}`)).join("\n") : "") +
             `\n\n${chalk.dim("the contract — not the agent — defines success; criteria are deterministic and observable")}`,
           { title: " VERDICT ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: color },
-        ),
+        )),
       );
       if (result.sealedPath) {
         console.log(chalk.dim(`\nSealed evidence written to ${result.sealedPath}\n`));

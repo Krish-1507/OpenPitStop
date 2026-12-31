@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { buildUnderstanding, sealUnderstanding, loadUnderstanding } from "../understand/index.js";
 import { runVerifyStack, sealStackResult } from "./stack.js";
@@ -7,6 +6,7 @@ import { runRegressionCheck, sealRegressionResult } from "./regression.js";
 import { runVerify } from "../commands/verify.js";
 import { evaluateGate, renderGateMatrix } from "./gateMatrix.js";
 import { loadLatestPlan } from "./plan.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * flow.ts — the full pipeline as one command:
@@ -193,12 +193,12 @@ export function reconcileFlowDecision(stages: FlowStageResult[], decision: impor
 }
 
 export function renderFlowStages(stages: FlowStageResult[]): string {
-  return stages
+  return redactText(stages
     .map((s) => {
-      const mark = s.status === "RAN" ? "✓" : s.status === "FAIL" ? "✗" : "—";
+      const mark = s.status === "RAN" ? "●" : s.status === "FAIL" ? "✗" : "○";
       return `${mark} ${s.stage.padEnd(16)} ${s.status.padEnd(8)} ${s.detail}`;
     })
-    .join("\n");
+    .join("\n"));
 }
 
 export { renderGateMatrix };

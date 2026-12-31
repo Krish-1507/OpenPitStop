@@ -52,6 +52,12 @@ jobs:
       - name: MCP stdio smoke (stdout is JSON-RPC only)
         run: node scripts/mcp-smoke.mjs
 
+      - name: Adoption metadata and tarball check
+        run: node scripts/adoption-check.mjs
+
+      - name: Scale determinism check
+        run: node --import tsx scripts/scale-check.mjs --root src --runs 2
+
   isolated-security:
     runs-on: ubuntu-latest
     timeout-minutes: 10

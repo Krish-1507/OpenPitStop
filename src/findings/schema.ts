@@ -2,59 +2,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ScanIssue } from "../analyzers/types.js";
+import type { FindingConfidence } from "./types.js";
 
-/** The common contract shared by built-in analyzers and external scanners. */
-export type FindingSeverity = "critical" | "high" | "medium" | "low" | "info" | "warning" | "unknown";
-export type FindingConfidence = "proven" | "indicated" | "heuristic" | "unknown";
-export type VerificationStatus = "verified" | "failed" | "blocked" | "unproven" | "cheat";
-export type Reachability = "reachable" | "unreachable" | "unknown";
-
-/** Deterministic triage score. It is prioritization, not an exploitability proof. */
-export interface FindingRisk {
-  score: number;
-  level: "critical" | "high" | "medium" | "low" | "info";
-  reachable: boolean;
-  reasons: string[];
-}
-
-export interface FindingEvidence {
-  kind: "static-match" | "scanner-result" | "runtime-observation" | "dependency-advisory";
-  summary: string;
-  file?: string;
-  line?: number;
-  reference?: string;
-}
-
-/**
- * Versioned, scanner-independent vulnerability/finding format.
- *
- * Legacy `type`, `description` and `fix` remain on ScanIssue for compatibility;
- * all persisted issues are enriched with these fields before a scan is sealed.
- */
-export interface Finding {
-  schemaVersion: 1;
-  id: string;
-  title: string;
-  description: string;
-  severity: FindingSeverity;
-  confidence: FindingConfidence;
-  category: string;
-  file?: string;
-  line?: number;
-  sourceTool: string;
-  evidence: FindingEvidence[];
-  reachability: Reachability;
-  impact: string;
-  reproduction: string;
-  suggestedFix: string;
-  verificationStatus: VerificationStatus;
-  verification: string;
-  references: string[];
-  /** Present when a scan could correlate the finding with its repository context. */
-  risk?: FindingRisk;
-  /** Changes when the finding's rule, location or underlying code line changes. */
-  fingerprint: string;
-}
+export type {
+  FindingSeverity,
+  FindingConfidence,
+  VerificationStatus,
+  Reachability,
+  FindingRisk,
+  FindingEvidence,
+  Finding,
+} from "./types.js";
 
 const IMPACTS: Record<string, string> = {
   "sql-injection": "An attacker may read or modify database records, bypass authentication, or execute database privileges available to the application.",
@@ -148,9 +106,7 @@ function sourceToolOf(issue: ScanIssue, source: string): string {
   return source === "security" ? "static-security" : source;
 }
 
-function normalizeRelative(repo: string, file: string): string {
-  return (path.isAbsolute(file) ? path.relative(repo, file) : file).replace(/\\/g, "/");
-}
+import { relativePath } from "../relativePath.js";
 
 function codeLineDigest(repo: string, issue: ScanIssue): string {
   if (!issue.file) return "no-file";
@@ -167,7 +123,7 @@ function codeLineDigest(repo: string, issue: ScanIssue): string {
 
 export function findingFingerprint(repo: string, issue: ScanIssue, source: string): string {
   const category = issue.category ?? issue.type;
-  const file = issue.file ? normalizeRelative(repo, issue.file) : "";
+  const file = issue.file ? relativePath(repo, issue.file) : "";
   const seed = [source, category, file, issue.line ?? "", codeLineDigest(repo, issue)].join("|");
   return crypto.createHash("sha256").update(seed).digest("hex");
 }

@@ -12,6 +12,7 @@ import { createPlan, loadLatestPlan, checkPlanScope } from "../verify/plan.js";
 import { runFlow, renderFlowStages } from "../verify/flow.js";
 import { renderGateMatrix } from "../verify/gateMatrix.js";
 import { printNextCard } from "./next.js";
+import { redactText } from "../security/redact.js";
 
 /** Only apply patches returned by THIS run, never old files in pen-patches/. */
 export function applyCurrentPatches(repo: string, patches: PenFixOutcome["patches"]): { applied: number; refused: string[] } {
@@ -79,7 +80,7 @@ export const fix = new Command("fix")
     const before = await runPen(repo, {});
     persistPen(repo, before);
     const fixes = runFixes(repo, before, before.packages);
-    fs.writeFileSync(path.join(repo, "PITSTOP_PEN_FIXES.md"), fixes.fixesMd);
+    fs.writeFileSync(path.join(repo, "PITSTOP_PEN_FIXES.md"), redactText(fixes.fixesMd));
 
     const expected = [...new Set([...fixes.patches.map((p) => p.file), ...fixes.repros.map((r) => path.isAbsolute(r.file) ? path.relative(repo, r.file).replace(/\\/g, "/") : r.file), "PITSTOP_*.md", ".pitstop/**"])];
     if (!loadLatestPlan(repo)) {
@@ -92,7 +93,7 @@ export const fix = new Command("fix")
     console.log(chalk.cyan(`3/5  ${options.apply ? "Applying planned patches" : "Keeping patches for review"}…`));
     const applied = options.apply ? applyCurrentPatches(repo, fixes.patches) : { applied: 0, refused: [] };
     console.log(`${fixes.repros.length} repro(s), ${fixes.patches.length} patch(es), ${applied.applied} applied.`);
-    for (const refusal of applied.refused) console.log(chalk.yellow(refusal));
+    for (const refusal of applied.refused) console.log(redactText(chalk.yellow(refusal)));
 
     console.log(chalk.cyan("4/5  Rechecking security after the change…"));
     const after = applied.applied > 0 ? await runPen(repo, {}) : before;
@@ -100,8 +101,8 @@ export const fix = new Command("fix")
 
     console.log(chalk.cyan("5/5  Running tests, types, lint, build, architecture and the evidence gate…"));
     const flow = await runFlow({ repo, threshold, planScope: true, require: ["stack", "architecture", "security"] });
-    console.log(renderFlowStages(flow.stages));
-    console.log(renderGateMatrix(flow.decision));
+    console.log(redactText(renderFlowStages(flow.stages)));
+    console.log(redactText(renderGateMatrix(flow.decision)));
     process.exitCode = fixExitCode(flow.gateExit, penExitCode(after), applied.refused.length);
     console.log(chalk.bold(`Result: ${flow.verdict}. ${process.exitCode === 0 ? "Configured checks passed; review the evidence and remaining findings." : "Open issues remain; do not ship this state."}`));
     await printNextCard(repo);

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { commandExists, safeExec, walkFiles, lineOf } from "./util.js";
 import type { DuplicateFunction, DevexResult, ScanIssue } from "./types.js";
 
@@ -7,8 +8,8 @@ const TS_PRUNE_JSON = ["--json"];
 const JS_EXTS = [".js", ".jsx", ".ts", ".tsx"];
 
 // Duplicate-function detector thresholds.
-const MIN_TOKENS = 12; // ignore tiny one-liners
-const SIM_THRESHOLD = 0.85; // Dice similarity of normalized token streams
+const MIN_TOKENS = 40; // tiny helpers share syntax without being meaningful clones
+const SIM_THRESHOLD = 0.95; // Dice similarity of normalized token streams
 const MAX_DUP_FINDINGS = 10;
 
 /**
@@ -33,12 +34,10 @@ export function analyzeDevex(repo: string): DevexResult {
 
   // --- ts-prune (unused exports) ---
   let unusedExports: ScanIssue[] = [];
-  let tsPruneRan = false;
   if (commandExists("ts-prune")) {
-    tsPruneRan = true;
     const r = safeExec("ts-prune", TS_PRUNE_JSON, repo, 120000);
     // ts-prune emits one line per unused export: /path/file.ts:1:2 - exportName
-    unusedExports = parseTsPrune(r.stdout, repo);
+    unusedExports = parseTsPrune(r.stdout);
   } else {
     notes.push("ts-prune not installed — unused-export check skipped (npm i -D ts-prune)");
   }
@@ -61,7 +60,7 @@ export function analyzeDevex(repo: string): DevexResult {
   return { status: "ok", note, unusedExports, duplicateFunctions };
 }
 
-function parseTsPrune(stdout: string, repo: string): ScanIssue[] {
+function parseTsPrune(stdout: string): ScanIssue[] {
   const out: ScanIssue[] = [];
   const re = /^(.+?):(\d+):\d+\s+-\s+(.+)$/gm;
   let m: RegExpExecArray | null;
@@ -139,7 +138,11 @@ function findDuplicateFunctions(repo: string, files: string[]): DuplicateFunctio
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     const names = new Set([s.a.name, s.b.name]);
+    const rel = (file: string): string => path.relative(repo, file).replace(/\\/g, "/");
+    const endpoints = [`${rel(s.a.file)}:${s.a.name}`, `${rel(s.b.file)}:${s.b.name}`].sort();
+    const pairKey = endpoints.join("|");
     results.push({
+      id: `devex-${createHash("sha1").update(pairKey).digest("hex").slice(0, 8)}`,
       name: names.size === 1 ? s.a.name : `${s.a.name}/${s.b.name}`,
       files: [
         { file: s.a.file, line: s.a.line },
@@ -159,9 +162,11 @@ function findDuplicateFunctions(repo: string, files: string[]): DuplicateFunctio
  */
 function extractFunctions(file: string, content: string): FuncDef[] {
   const defs: FuncDef[] = [];
+  const code = codeMask(content);
   const fnRe = /\b(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/g;
   let m: RegExpExecArray | null;
   while ((m = fnRe.exec(content)) !== null) {
+    if (!code[m.index]) continue;
     const name = m[1];
     const open = findNextBrace(content, m.index + m[0].length);
     if (open < 0) continue;
@@ -172,6 +177,7 @@ function extractFunctions(file: string, content: string): FuncDef[] {
   const arrowRe =
     /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g;
   while ((m = arrowRe.exec(content)) !== null) {
+    if (!code[m.index]) continue;
     const name = m[1];
     const open = findNextBrace(content, m.index + m[0].length);
     if (open < 0) continue;
@@ -180,6 +186,71 @@ function extractFunctions(file: string, content: string): FuncDef[] {
     pushDef(defs, file, name, content, m.index, open, close);
   }
   return defs;
+}
+
+/**
+ * Mark code characters so function declarations embedded in comments or
+ * strings (for example generator template literals) are not mistaken for
+ * callable functions. Template expressions are masked with the template for
+ * this purpose: generated test text is data here, not repository code.
+ */
+function maskLineComment(content: string, mask: Uint8Array, start: number): number {
+  let i = start;
+  while (i < content.length && content[i] !== "\n") i++;
+  mask.fill(0, start, i);
+  return i;
+}
+
+function maskBlockComment(content: string, mask: Uint8Array, start: number): number {
+  let i = start + 2;
+  while (i < content.length && !(content[i] === "*" && content[i + 1] === "/")) i++;
+  i = Math.min(content.length, i + 2);
+  mask.fill(0, start, i);
+  return i;
+}
+
+function maskString(content: string, mask: Uint8Array, start: number, quote: string): number {
+  let i = start + 1;
+  while (i < content.length) {
+    if (content[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (content[i] === quote) {
+      i++;
+      break;
+    }
+    i++;
+  }
+  mask.fill(0, start, i);
+  return i;
+}
+
+function isQuoteChar(ch: string): boolean {
+  return ch === "'" || ch === '"' || ch === "`";
+}
+
+function codeMask(content: string): Uint8Array {
+  const mask = new Uint8Array(content.length).fill(1);
+  let i = 0;
+  while (i < content.length) {
+    const ch = content[i];
+    const next = content[i + 1];
+    if (ch === "/" && next === "/") {
+      i = maskLineComment(content, mask, i);
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i = maskBlockComment(content, mask, i);
+      continue;
+    }
+    if (isQuoteChar(ch)) {
+      i = maskString(content, mask, i, ch);
+      continue;
+    }
+    i++;
+  }
+  return mask;
 }
 
 function pushDef(
@@ -211,52 +282,119 @@ function findNextBrace(content: string, from: number): number {
   return content.indexOf("{", from);
 }
 
+type BraceScanState = "code" | "single" | "double" | "template" | "template-expr" | "line" | "block";
+
+interface BraceCursor {
+  i: number;
+  depth: number;
+  state: BraceScanState;
+}
+
+const QUOTE_STATES: Record<string, BraceScanState | undefined> = {
+  "'": "single",
+  '"': "double",
+  "`": "template",
+};
+
+function closeBrace(cursor: BraceCursor): number | null {
+  cursor.depth--;
+  return cursor.depth === 0 ? cursor.i : null;
+}
+
+function stepCode(content: string, cursor: BraceCursor): number | null {
+  const ch = content[cursor.i];
+  const next = content[cursor.i + 1];
+  if (ch === "/") {
+    const commentState = next === "/" ? "line" : next === "*" ? "block" : null;
+    if (commentState) {
+      cursor.state = commentState;
+      return null;
+    }
+  }
+  const quoteState = QUOTE_STATES[ch];
+  if (quoteState) {
+    cursor.state = quoteState;
+    return null;
+  }
+  if (ch === "{") cursor.depth++;
+  else if (ch === "}") return closeBrace(cursor);
+  return null;
+}
+
+function stepLineComment(content: string, cursor: BraceCursor): void {
+  if (content[cursor.i] === "\n") cursor.state = "code";
+}
+
+function stepBlockComment(content: string, cursor: BraceCursor): void {
+  if (content[cursor.i] === "*" && content[cursor.i + 1] === "/") {
+    cursor.state = "code";
+    cursor.i++;
+  }
+}
+
+function stepQuoted(content: string, cursor: BraceCursor, quote: string): void {
+  if (content[cursor.i] === "\\") cursor.i++;
+  else if (content[cursor.i] === quote) cursor.state = "code";
+}
+
+function stepTemplate(content: string, cursor: BraceCursor): void {
+  const ch = content[cursor.i];
+  if (ch === "\\") {
+    cursor.i++;
+    return;
+  }
+  if (ch === "`") {
+    cursor.state = "code";
+    return;
+  }
+  if (ch === "$" && content[cursor.i + 1] === "{") {
+    cursor.state = "template-expr";
+    cursor.i++;
+  }
+}
+
+function stepTemplateExpr(content: string, cursor: BraceCursor): void {
+  const ch = content[cursor.i];
+  if (ch === "'") cursor.state = "single";
+  else if (ch === '"') cursor.state = "double";
+  else if (ch === "`") cursor.state = "template";
+  else if (ch === "}") cursor.state = "template";
+}
+
+function advanceBrace(content: string, cursor: BraceCursor): number | null {
+  switch (cursor.state) {
+    case "code":
+      return stepCode(content, cursor);
+    case "line":
+      stepLineComment(content, cursor);
+      return null;
+    case "block":
+      stepBlockComment(content, cursor);
+      return null;
+    case "single":
+      stepQuoted(content, cursor, "'");
+      return null;
+    case "double":
+      stepQuoted(content, cursor, '"');
+      return null;
+    case "template":
+      stepTemplate(content, cursor);
+      return null;
+    case "template-expr":
+      stepTemplateExpr(content, cursor);
+      return null;
+    default:
+      return null;
+  }
+}
+
 /** Find the index of the brace matching `open` (index of a `{`). */
 function findMatchingBrace(content: string, open: number): number {
-  let depth = 0;
-  let state: "code" | "single" | "double" | "template" | "template-expr" | "line" | "block" = "code";
-  let i = open;
-  while (i < content.length) {
-    const ch = content[i];
-    const next = content[i + 1];
-    if (state === "code") {
-      if (ch === "/" && next === "/") state = "line";
-      else if (ch === "/" && next === "*") state = "block";
-      else if (ch === "'") state = "single";
-      else if (ch === '"') state = "double";
-      else if (ch === "`") state = "template";
-      else if (ch === "{") depth++;
-      else if (ch === "}") {
-        depth--;
-        if (depth === 0) return i;
-      }
-    } else if (state === "line") {
-      if (ch === "\n") state = "code";
-    } else if (state === "block") {
-      if (ch === "*" && next === "/") {
-        state = "code";
-        i++;
-      }
-    } else if (state === "single") {
-      if (ch === "\\") i++;
-      else if (ch === "'") state = "code";
-    } else if (state === "double") {
-      if (ch === "\\") i++;
-      else if (ch === '"') state = "code";
-    } else if (state === "template") {
-      if (ch === "\\") i++;
-      else if (ch === "`") state = "code";
-      else if (ch === "$" && next === "{") {
-        state = "template-expr";
-        i++;
-      }
-    } else if (state === "template-expr") {
-      if (ch === "'") state = "single";
-      else if (ch === '"') state = "double";
-      else if (ch === "`") state = "template";
-      else if (ch === "}") state = "template";
-    }
-    i++;
+  const cursor: BraceCursor = { i: open, depth: 0, state: "code" };
+  while (cursor.i < content.length) {
+    const matched = advanceBrace(content, cursor);
+    if (matched !== null) return matched;
+    cursor.i++;
   }
   return -1;
 }

@@ -5,6 +5,7 @@ import path from "node:path";
 import { detectLanguageFrom } from "../languages/adapters.js";
 import { isGenericSourcePath } from "../languages/source.js";
 import type { Language } from "../languages/types.js";
+import { isGeneratedSourcePath, isPackagingCopyPath } from "./precision.js";
 
 export type { Language } from "../languages/types.js";
 
@@ -330,7 +331,9 @@ export function walkFilesMatching(root: string, match: (relativePath: string) =>
         stack.push(path.join(dir, e.name));
       } else if (e.isFile()) {
         const abs = path.join(dir, e.name);
-        if (match(path.relative(root, abs).replace(/\\/g, "/"))) out.push(abs);
+        const relative = path.relative(root, abs).replace(/\\/g, "/");
+        if (isGeneratedSourcePath(relative) || isPackagingCopyPath(relative)) continue;
+        if (match(relative)) out.push(abs);
       }
     }
   }

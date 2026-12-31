@@ -3,6 +3,7 @@ import path from "node:path";
 import chalk from "chalk";
 import boxen from "boxen";
 import { repro } from "../repro/index.js";
+import { redactText } from "../security/redact.js";
 
 export const reproCmd = new Command("repro")
   .description(
@@ -20,11 +21,11 @@ export const reproCmd = new Command("repro")
       switch (result.status) {
         case "no-scan":
         case "not-found":
-          console.log(chalk.yellow(`\n${result.reason}\n`));
+          console.log(redactText(chalk.yellow(`\n${result.reason}\n`)));
           return;
         case "refused":
           console.log(
-            boxen(
+            redactText(boxen(
               `pitstop repro ${findingId}\n\n${chalk.yellow("Not generated:")}\n${result.reason}`,
               {
                 title: " PITSTOP — Repro Refused (honest, not fabricated) ",
@@ -33,7 +34,7 @@ export const reproCmd = new Command("repro")
                 padding: 1,
                 borderColor: "yellow",
               },
-            ),
+            )),
           );
           return;
         case "generated":
@@ -48,7 +49,7 @@ export const reproCmd = new Command("repro")
           const borderColor = pass ? "green" : "red";
           const verdict = pass ? "PASS — bug not reproduced (hypothesis unproven)" : "FAIL — bug reproduced";
           console.log(
-            boxen(
+            redactText(boxen(
               `pitstop repro ${result.findingId}\n\n` +
                 `Test file: ${chalk.bold(result.file)}\n` +
                 `Framework: ${r.framework ?? "unknown"}${r.timedOut ? " (timed out)" : ""}\n\n` +
@@ -66,7 +67,7 @@ export const reproCmd = new Command("repro")
                 padding: 1,
                 borderColor,
               },
-            ),
+            )),
           );
           // exit non-zero when the repro failed (i.e. bug is present) so callers/CI can gate on it.
           process.exitCode = pass ? 0 : 1;

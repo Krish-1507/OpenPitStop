@@ -54,10 +54,48 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
   const active = input.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
   const deductions: ScoreDeduction[] = [];
   const byCategory = new Map<AuditCategory, AuditFinding[]>();
+  collectDeductions(active, byCategory, deductions);
+
+  const weightTotal = input.measured.reduce((sum, category) => sum + (CATEGORY_WEIGHTS[category] ?? 0), 0);
+  const categoryScores = buildCategoryScores(byCategory, input, deductions);
 
   for (const finding of active) {
-    const base = BASE_POINTS[finding.severity] ?? 1;
-    const raw = round(base * (CONFIRMATION_FACTOR[finding.confirmation] ?? 1) * (CONFIDENCE_FACTOR[finding.confidence] ?? 1));
+    finding.deduction = findDeduction(deductions, finding.id)?.points ?? 0;
+  }
+
+  const measuredScores = categoryScores.filter((category) => category.measured);
+  if ((input.sourceFiles ?? 1) === 0 || weightTotal === 0) {
+    return notScoredResult(active, categoryScores, weightTotal, input.sourceFiles);
+  }
+  const weighted = round(
+    measuredScores.reduce((sum, category) => sum + (category.score ?? 0) * category.weight, 0) / weightTotal,
+  );
+  const cap = resolveCap(active);
+  const overall = cap ? Math.min(weighted, cap.value) : weighted;
+  const confirmed = active.filter((finding) => finding.confirmation === "confirmed");
+  const uncertain = active.filter((finding) => finding.confirmation !== "confirmed");
+  const uncertainShare = computeUncertainShare(active, uncertain);
+  const { confidence, band } = computeConfidence(input, uncertainShare);
+
+  return {
+    overall,
+    scored: true,
+    measuredWeight: weightTotal,
+    categories: categoryScores,
+    deductions,
+    confidence,
+    band,
+    ...(cap ? { cap: { value: cap.value, reason: cap.reason } } : {}),
+    summary: buildSummary(overall, measuredScores.length, weightTotal, active, confirmed, uncertain, Boolean(cap)),
+  };
+}
+
+function collectDeductions(
+  active: AuditFinding[],
+  byCategory: Map<AuditCategory, AuditFinding[]>,
+  deductions: ScoreDeduction[],
+): void {
+  for (const finding of active) {
     const list = byCategory.get(finding.category) ?? [];
     list.push(finding);
     byCategory.set(finding.category, list);
@@ -66,30 +104,34 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
       rule: finding.rule,
       category: finding.category,
       severity: finding.severity,
-      rawPoints: raw,
+      rawPoints: rawFor(finding),
       points: 0,
       reason: finding.title,
     });
   }
+}
 
+function findDeduction(deductions: ScoreDeduction[], findingId: string): ScoreDeduction | undefined {
+  return deductions.find((entry) => entry.findingId === findingId);
+}
+
+function buildCategoryScores(
+  byCategory: Map<AuditCategory, AuditFinding[]>,
+  input: ScoreInput,
+  deductions: ScoreDeduction[],
+): CategoryScore[] {
   const categoryScores: CategoryScore[] = [];
-  const weightTotal = input.measured.reduce((sum, category) => sum + (CATEGORY_WEIGHTS[category] ?? 0), 0);
-
   for (const category of Object.keys(CATEGORY_WEIGHTS) as AuditCategory[]) {
     const measured = input.measured.includes(category);
     const weight = CATEGORY_WEIGHTS[category] ?? 0;
     const categoryFindings = byCategory.get(category) ?? [];
     let applied = 0;
     if (measured && categoryFindings.length > 0) {
-      const sorted = [...categoryFindings].sort((a, b) => {
-        const ar = rawFor(a);
-        const br = rawFor(b);
-        return br - ar;
-      });
+      const sorted = [...categoryFindings].sort((a, b) => rawFor(b) - rawFor(a));
       for (const [index, finding] of sorted.entries()) {
         const raw = rawFor(finding);
         const points = round(raw * (DECAY[Math.min(index, DECAY.length - 1)] ?? 0.2));
-        const record = deductions.find((entry) => entry.findingId === finding.id);
+        const record = findDeduction(deductions, finding.id);
         if (record) record.points = points;
         applied += points;
       }
@@ -106,33 +148,30 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
       ...(input.categoryNotes?.[category] ? { note: input.categoryNotes[category] } : {}),
     });
   }
+  return categoryScores;
+}
 
-  for (const finding of active) {
-    const record = deductions.find((entry) => entry.findingId === finding.id);
-    finding.deduction = record?.points ?? 0;
-  }
+function notScoredResult(
+  active: AuditFinding[],
+  categoryScores: CategoryScore[],
+  weightTotal: number,
+  sourceFiles: number | undefined,
+): EngineeringScore {
+  const why = (sourceFiles ?? 1) === 0 ? "no auditable source files were indexed" : "no scoring category was measurable";
+  for (const finding of active) finding.deduction = 0;
+  return {
+    overall: null,
+    scored: false,
+    measuredWeight: weightTotal,
+    categories: categoryScores.map((category) => ({ ...category, score: null })),
+    deductions: [],
+    confidence: "none",
+    band: "not scored",
+    summary: "Not scored: " + why + ". A 100/100 result would be invented.",
+  };
+}
 
-  const measuredScores = categoryScores.filter((category) => category.measured);
-  if ((input.sourceFiles ?? 1) === 0 || weightTotal === 0) {
-    const why = (input.sourceFiles ?? 1) === 0 ? "no auditable source files were indexed" : "no scoring category was measurable";
-    for (const finding of active) finding.deduction = 0;
-    return {
-      overall: null,
-      scored: false,
-      measuredWeight: weightTotal,
-      categories: categoryScores.map((category) => ({ ...category, score: null })),
-      deductions: [],
-      confidence: "none",
-      band: "not scored",
-      summary: "Not scored: " + why + ". A 100/100 result would be invented.",
-    };
-  }
-  const weighted =
-    weightTotal === 0
-      ? 100
-      : round(
-          measuredScores.reduce((sum, category) => sum + (category.score ?? 0) * category.weight, 0) / weightTotal,
-        );
+function resolveCap(active: AuditFinding[]): { value: number; reason: string } | undefined {
   const severityCap = CAPS.find((entry) =>
     active.some((finding) => finding.confirmation === "confirmed" && finding.severity === entry.severity),
   );
@@ -140,21 +179,26 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
   // repository's main regression signal is absent, so category averages cannot
   // support a high overall grade no matter how tidy the source looks.
   const noTests = active.some((finding) => finding.rule === "no-tests" && finding.confirmation === "confirmed");
-  const cap = noTests
-    ? {
-        value: Math.min(50, severityCap?.value ?? 100),
-        reason:
-          "A confirmed no-tests finding caps the overall score at 50: structural quality without a test suite is unverified.",
-      }
-    : severityCap;
-  const overall = cap ? Math.min(weighted, cap.value) : weighted;
-  const confirmed = active.filter((finding) => finding.confirmation === "confirmed");
-  const uncertain = active.filter((finding) => finding.confirmation !== "confirmed");
-  const uncertainShare =
-    active.length === 0
-      ? 0
-      : uncertain.reduce((sum, finding) => sum + finding.deduction, 0) /
-        Math.max(1, active.reduce((sum, finding) => sum + finding.deduction, 0));
+  if (!noTests) return severityCap;
+  return {
+    value: Math.min(50, severityCap?.value ?? 100),
+    reason:
+      "A confirmed no-tests finding caps the overall score at 50: structural quality without a test suite is unverified.",
+  };
+}
+
+function computeUncertainShare(active: AuditFinding[], uncertain: AuditFinding[]): number {
+  if (active.length === 0) return 0;
+  return (
+    uncertain.reduce((sum, finding) => sum + finding.deduction, 0) /
+    Math.max(1, active.reduce((sum, finding) => sum + finding.deduction, 0))
+  );
+}
+
+function computeConfidence(
+  input: ScoreInput,
+  uncertainShare: number,
+): { confidence: FindingConfidence; band: string } {
   const parsePenalty = (input.parseFailures ?? 0) > 0 ? 0.15 : 0;
   const unsupportedPenalty = Math.min(0.35, Math.max(0, input.unsupportedShare ?? 0) * 0.5);
   const incompletePenalty = Math.min(0.35, Math.max(0, input.incompletePenalty ?? 0));
@@ -174,35 +218,37 @@ export function scoreFindings(input: ScoreInput): EngineeringScore {
           (input.mode === "quick" ? 2 : 0),
       ),
     );
+  return { confidence, band };
+}
 
-  return {
-    overall,
-    scored: true,
-    measuredWeight: weightTotal,
-    categories: categoryScores,
-    deductions,
-    confidence,
-    band,
-    ...(cap ? { cap: { value: cap.value, reason: cap.reason } } : {}),
-    summary:
-      "Overall " +
-      overall +
-      "/100 (" +
-      grade(overall) +
-      ") from " +
-      measuredScores.length +
-      " measured categories (" +
-      Math.round(weightTotal) +
-      "/100 weight)" +
-      (cap ? " (score cap applied)" : "") +
-      " and " +
-      active.length +
-      " active findings; " +
-      confirmed.length +
-      " confirmed, " +
-      uncertain.length +
-      " potential/unproven. Relative to this repository, scope and rule set, not a cross-repository grade.",
-  };
+function buildSummary(
+  overall: number,
+  measuredCount: number,
+  weightTotal: number,
+  active: AuditFinding[],
+  confirmed: AuditFinding[],
+  uncertain: AuditFinding[],
+  hasCap: boolean,
+): string {
+  return (
+    "Overall " +
+    overall +
+    "/100 (" +
+    grade(overall) +
+    ") from " +
+    measuredCount +
+    " measured categories (" +
+    Math.round(weightTotal) +
+    "/100 weight)" +
+    (hasCap ? " (score cap applied)" : "") +
+    " and " +
+    active.length +
+    " active findings; " +
+    confirmed.length +
+    " confirmed, " +
+    uncertain.length +
+    " potential/unproven. Relative to this repository, scope and rule set, not a cross-repository grade."
+  );
 }
 
 function rawFor(finding: AuditFinding): number {

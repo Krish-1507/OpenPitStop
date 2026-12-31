@@ -89,9 +89,7 @@ const DATA_PATH_RE = /(?:^|[/_.-])(?:db|database|model|models|repository|reposit
 /** Prisma scalar types are not relations — a field typed `String` points at no model. */
 const PRISMA_SCALARS = new Set(["String", "Int", "BigInt", "Float", "Decimal", "Boolean", "DateTime", "Json", "Bytes", "Unsupported"]);
 
-function relative(repo: string, file: string): string {
-  return (path.isAbsolute(file) ? path.relative(repo, file) : file).replace(/\\/g, "/");
-}
+import { relativePath } from "../relativePath.js";
 
 /** Keep the architecture view groups small enough to read. */
 export function moduleOf(relativeFile: string): string {
@@ -115,7 +113,7 @@ function moduleRole(u: RepoUnderstanding, modulePath: string): string {
 function aggregateModules(repo: string, files: string[]): ArchitectureModule[] {
   const byModule = new Map<string, ArchitectureModule>();
   for (const file of files) {
-    const modulePath = moduleOf(relative(repo, file));
+    const modulePath = moduleOf(relativePath(repo, file));
     const current = byModule.get(modulePath);
     if (current) current.files++;
     else byModule.set(modulePath, { path: modulePath, role: "source", files: 1, inbound: 0, outbound: 0 });
@@ -274,7 +272,7 @@ function scanSqlRelationships(repo: string, out: ArchitectureRelationship[]): vo
         from: table,
         to: target,
         kind: "foreign-key",
-        file: relative(repo, absolute),
+        file: relativePath(repo, absolute),
         line: index + 1,
         confidence: "indicated",
       });
@@ -286,7 +284,7 @@ function scanOrmRelationships(repo: string, out: ArchitectureRelationship[]): vo
   const files = walkFiles(repo, [".js", ".ts", ".jsx", ".tsx", ".py"]).slice(0, 200);
   const re = /(?:belongsTo|hasMany|hasOne|references)\s*\(\s*(?:\w+\s*,\s*)?["']([A-Za-z_][\w]*)["']/g;
   for (const absolute of files) {
-    if (!DATA_PATH_RE.test(relative(repo, absolute))) continue;
+    if (!DATA_PATH_RE.test(relativePath(repo, absolute))) continue;
     let content: string;
     try {
       content = fs.readFileSync(absolute, "utf8");
@@ -302,7 +300,7 @@ function scanOrmRelationships(repo: string, out: ArchitectureRelationship[]): vo
         from: source,
         to: target,
         kind: "relation",
-        file: relative(repo, absolute),
+        file: relativePath(repo, absolute),
         line: content.slice(0, match.index).split("\n").length,
         confidence: "indicated",
       });
@@ -328,12 +326,12 @@ function dataFlows(repo: string, routes: AttackRoute[], edges: Map<string, Set<s
   const out: ArchitectureFlow[] = [];
   // `edges` is normalized to repo-relative paths so both the regex and the
   // madge graph engines key the same way.
-  const routeFiles = new Set(routes.map((route) => relative(repo, route.file)));
+  const routeFiles = new Set(routes.map((route) => relativePath(repo, route.file)));
   for (const routeFile of routeFiles) {
     for (const target of edges.get(routeFile) ?? []) {
-      const relativeTarget = relative(repo, target);
+      const relativeTarget = relativePath(repo, target);
       if (!DATA_PATH_RE.test(relativeTarget)) continue;
-      const route = routes.find((candidate) => relative(repo, candidate.file) === routeFile);
+      const route = routes.find((candidate) => relativePath(repo, candidate.file) === routeFile);
       if (!route) continue;
       out.push({
         from: `${route.method} ${route.path}`,
@@ -385,9 +383,9 @@ export async function buildArchitectureMap(repoInput: string): Promise<Architect
   // relative to the repo, so every consumer below works in repo-relative form.
   const edges = new Map<string, Set<string>>();
   for (const [from, targets] of built?.edges ?? []) {
-    const fromFile = relative(repo, from);
+    const fromFile = relativePath(repo, from);
     if (!edges.has(fromFile)) edges.set(fromFile, new Set());
-    for (const target of targets) edges.get(fromFile)!.add(relative(repo, target));
+    for (const target of targets) edges.get(fromFile)!.add(relativePath(repo, target));
   }
 
   const dependencies: ArchitectureDependency[] = [];
@@ -414,7 +412,7 @@ export async function buildArchitectureMap(repoInput: string): Promise<Architect
   for (const module of modules) module.role = moduleRole(u, module.path);
 
   const cycles = built
-    ? findCycles(edges).map((cycle) => cycle.map((file) => relative(repo, file)))
+    ? findCycles(edges).map((cycle) => cycle.map((file) => relativePath(repo, file)))
     : [];
   const relationships = dataRelationships(repo);
   const boundaries = boundaryViolations(u, edges);

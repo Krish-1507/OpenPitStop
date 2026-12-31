@@ -13,6 +13,7 @@ import {
   type ClaimVerification,
 } from "../verify/state.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 const CHECK = (ok: boolean | null) =>
   ok === null ? chalk.dim("n/a") : ok ? chalk.green("✓") : chalk.red("✗");
@@ -81,13 +82,13 @@ export const stateVerify = new Command("state-verify")
         }
         const { file } = writeStateSnapshot(repo, paths);
         if (opts.json) {
-          console.log(JSON.stringify({ snapshot: file, paths }, null, 2));
+          console.log(JSON.stringify(redactDeep({ snapshot: file, paths }), null, 2));
         } else {
           console.log(
-            boxen(
-              `sealed BEFORE snapshot for:\n${paths.map((p) => `  · ${chalk.cyan(p)}`).join("\n")}\n\n${chalk.dim(file)}`,
+            redactText(boxen(
+              `sealed BEFORE snapshot for:\n${paths.map((p) => `  • ${chalk.cyan(p)}`).join("\n")}\n\n${chalk.dim(file)}`,
               { title: " PITSTOP — State Snapshot ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" },
-            ),
+            )),
           );
         }
         return;
@@ -125,7 +126,7 @@ export const stateVerify = new Command("state-verify")
       if (opts.json) {
         console.log(
           JSON.stringify(
-            {
+            redactDeep({
               repo: result.repo,
               verdict: result.verdict,
               reasons: result.reasons,
@@ -140,7 +141,7 @@ export const stateVerify = new Command("state-verify")
                 notes: r.notes,
               })),
               sealedPath: result.sealedPath,
-            },
+            }),
             null,
             2,
           ),
@@ -149,13 +150,13 @@ export const stateVerify = new Command("state-verify")
         for (const r of result.results) {
           const border = r.status === "OK" ? "green" : r.status === "MISMATCH" ? "red" : "yellow";
           console.log(
-            boxen(renderClaim(r), {
+            redactText(boxen(renderClaim(r), {
               title: " STATE CHECK ",
               titleAlignment: "center",
               borderStyle: "round",
               padding: 1,
               borderColor: border as any,
-            }),
+            })),
           );
         }
         const verdictColor =
@@ -171,10 +172,10 @@ export const stateVerify = new Command("state-verify")
             ? `\n\n${chalk.dim("other working-tree changes: ")}${result.otherChangedFiles.slice(0, 8).join(", ")}${result.otherChangedFiles.length > 8 ? ", …" : ""}`
             : "";
         console.log(
-          boxen(
-            `${chalk.bold(result.verdict)}${result.reasons.length ? "\n\n" + result.reasons.map((r) => `· ${r}`).join("\n") : ""}${extra}\n\n${chalk.dim("this proves the state change occurred — NOT that the code is correct")}`,
+          redactText(boxen(
+            `${chalk.bold(result.verdict)}${result.reasons.length ? "\n\n" + result.reasons.map((r) => `• ${r}`).join("\n") : ""}${extra}\n\n${chalk.dim("this proves the state change occurred — NOT that the code is correct")}`,
             { title: " VERDICT ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: verdictColor as any },
-          ),
+          )),
         );
         if (result.sealedPath) {
           console.log(chalk.dim(`\nSealed evidence written to ${result.sealedPath}\n`));

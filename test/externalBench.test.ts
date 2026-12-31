@@ -66,6 +66,34 @@ assert.equal(result.falsePositives, 0);
 assert.equal(result.verdict, "all-detected");
 });
 
+test("external assess reports scope-normalized false positives and per-category stats", () => {
+const result = assessExternalRepo(
+  spec(),
+  [finding(), finding({ category: "open-redirect", line: 12 })],
+  "abc",
+  1,
+  undefined,
+  { files: 1, lines: 200, bytes: 4000 },
+);
+assert.equal(result.scopeFiles, 1);
+assert.equal(result.scopeLines, 200);
+assert.equal(result.falsePositivesPerKLOC, 5);
+const inputValidation = result.byCategory.find((row) => row.category === "input-validation");
+assert.ok(inputValidation);
+assert.equal(inputValidation.findings, 1);
+assert.equal(inputValidation.truePositives, 1);
+assert.equal(inputValidation.labels, 1);
+assert.equal(inputValidation.detectedLabels, 1);
+assert.equal(inputValidation.recall, 1);
+const openRedirect = result.byCategory.find((row) => row.category === "open-redirect");
+assert.ok(openRedirect);
+assert.equal(openRedirect.findings, 1);
+assert.equal(openRedirect.falsePositives, 1);
+assert.equal(openRedirect.precision, 0);
+assert.equal(openRedirect.labels, 0);
+assert.equal(openRedirect.recall, null);
+});
+
 test("corpus validation rejects a label without categories", () => {
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-ext-corpus-"));
 try {
@@ -114,6 +142,12 @@ assert.equal(report.repos[0].falsePositives, 0);
 assert.equal(report.repos[0].verdict, "all-detected");
 assert.equal(report.summary.precision, 1);
 assert.equal(report.summary.recall, 1);
+assert.equal(report.repos[0].scopeFiles, 1);
+assert.ok(report.repos[0].scopeLines > 0);
+assert.equal(report.repos[0].falsePositivesPerKLOC, 0);
+assert.equal(report.summary.scopeFiles, 1);
+assert.equal(report.summary.falsePositivesPerKLOC, 0);
+assert.ok(report.summary.byCategory.some((row) => row.category === "command-injection" && row.detectedLabels === 1));
 } finally {
 fs.rmSync(root, { recursive: true, force: true });
 }

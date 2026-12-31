@@ -7,6 +7,7 @@ import type { IntegrityFinding, Verdict } from "../analyzers/integrity/types.js"
 import { computeScore, gradeColor, gradeHex, gradeOf, renderBadgeSvg } from "./score.js";
 import { brandBarHtml, PRODUCT, TAGLINE } from "../brand.js";
 import { loadPenLatest } from "../pen/store.js";
+import { redactText } from "../security/redact.js";
 import type { HonestyScore } from "../verify/honesty.js";
 
 export interface VerifyMetrics {
@@ -210,204 +211,11 @@ export function buildModel(repo: string): ReportModel {
   const hist = loadHistory(repo);
   const latestScan = hist.scans[hist.scans.length - 1] ?? null;
   const latestVerify = hist.verifies[hist.verifies.length - 1] ?? null;
-
   const integrity = collectIntegrity(repo);
-  const skippedChecks: { area: string; reason: string }[] = [];
-  if (latestScan) {
-    const addSkipped = (area: string, result: { status: string; note?: string }) => {
-      if (result.status !== "ok") skippedChecks.push({ area, reason: result.note ?? "not available" });
-    };
-    addSkipped("Dependency graph", latestScan.dependencyGraph);
-    addSkipped("Security", latestScan.security);
-    addSkipped("Duplication", latestScan.duplication);
-    addSkipped("Tests", latestScan.tests);
-    addSkipped("Build / performance", latestScan.perf);
-    addSkipped("Accessibility", latestScan.accessibility);
-    addSkipped("Reliability", latestScan.reliability);
-    addSkipped("Developer experience", latestScan.devex);
-    if (latestScan.ledger) addSkipped("Ledger idempotency", latestScan.ledger);
-  }
+  const skippedChecks = collectSkippedChecks(latestScan);
   const suppressedFindings = latestScan?.dismissed?.length ?? 0;
-
-  const lines: MetricLine[] = [];
-
-  // OpenPitStop Score — the headline number, computed from the latest scan.
-  if (!latestScan) {
-    lines.push({ label: "OpenPitStop Score", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const sc = computeScore(latestScan);
-    const analyzed =
-      sc.analyzed < sc.total ? ` — ${sc.analyzed}/${sc.total} categories` : "";
-    const cap = sc.cap ? ` · capped at ${sc.cap.value}: ${sc.cap.reasons.join(", ")}` : "";
-    lines.push({
-      label: "OpenPitStop Score",
-      value: `${sc.score}/100 (${sc.grade})${analyzed}${cap}`,
-      color: gradeColor(sc.grade),
-    });
-  }
-
-  // Critical Issues Fixed — derived from improvements in the latest verify.
-  if (!latestVerify) {
-    lines.push({ label: "Critical Issues Fixed", value: NOT_ASSESSED, color: "dim" });
-  } else {
-    const d = latestVerify.deltas;
-    let fixed = 0;
-    if (d.security < 0) fixed += -d.security;
-    if (d.duplication < 0) fixed += -d.duplication;
-    if (d.failed < 0) fixed += -d.failed;
-    lines.push({ label: "Critical Issues Fixed", value: String(fixed) });
-  }
-
-  // Security Vulnerabilities
-  if (!latestScan || latestScan.security.status !== "ok") {
-    lines.push({ label: "Security Vulnerabilities", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const issues = latestScan.security.issues;
-    const bySev: Record<string, number> = {};
-    for (const i of issues) bySev[i.severity] = (bySev[i.severity] ?? 0) + 1;
-    const crit = bySev.critical ?? 0;
-    const high = bySev.high ?? 0;
-    const color = issues.length > 0 ? (crit > 0 ? "red" : "yellow") : "green";
-    const detail = issues.length === 0 ? "" : ` (crit ${crit} · high ${high})`;
-    lines.push({
-      label: "Security Vulnerabilities",
-      value: `${issues.length}${detail}`,
-      color,
-    });
-  }
-  lines.push({
-    label: "Suppressed findings",
-    value: suppressedFindings === 0 ? "none" : `${suppressedFindings} (visible for audit)`,
-    color: suppressedFindings === 0 ? "green" : "yellow",
-  });
-
-  // Memory Leaks — no analyzer exists yet.
-  lines.push({ label: "Memory Leaks", value: NOT_SCANNED, color: "dim" });
-
-  // Broken Tests
-  if (!latestScan || latestScan.tests.status !== "ok") {
-    lines.push({ label: "Broken Tests", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const t = latestScan.tests;
-    const color = t.failed > 0 ? "red" : "green";
-    lines.push({
-      label: "Broken Tests",
-      value: `${t.failed} failed / ${t.total} total`,
-      color,
-    });
-  }
-
-  // Reliability (flaky tests + race-condition heuristics)
-  if (!latestScan || latestScan.reliability?.status !== "ok") {
-    lines.push({ label: "Reliability", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const rel = latestScan.reliability;
-    const dirty = rel.flakyTests.length > 0 || rel.raceSmells.length > 0;
-    lines.push({
-      label: "Reliability",
-      value: `${rel.flakyTests.length} flaky · ${rel.raceSmells.length} race smell(s) · ${rel.runs} runs`,
-      color: dirty ? "yellow" : "green",
-    });
-  }
-
-  // Accessibility
-  if (!latestScan || latestScan.accessibility?.status !== "ok") {
-    lines.push({ label: "Accessibility", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const a = latestScan.accessibility;
-    const dirty = a.issues.length > 0;
-    lines.push({
-      label: "Accessibility",
-      value: `${a.issues.length} issues${a.engine ? ` · ${a.engine}` : ""}`,
-      color: dirty ? "yellow" : "green",
-    });
-  }
-
-  // Performance (with deltas from verify when available)
-  if (!latestScan || latestScan.perf.status !== "ok") {
-    lines.push({ label: "Performance", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const p = latestScan.perf;
-    const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
-    const parts: string[] = [`build ${ms(p.buildTimeMs)}`, `${sizeLabel} ${bundleKB(p.bundleSizeBytes)}`];
-    if (p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes) {
-      parts.push(`output ${bundleKB(p.buildOutputSizeBytes)}`);
-    }
-    if (latestVerify) {
-      const d = latestVerify.deltas;
-      if (p.buildTimeMs != null && d.buildTimeMs !== 0) {
-        const good = d.buildTimeMs < 0;
-        parts[0] += ` (${good ? "" : "+"}${d.buildTimeMs}ms)`;
-      }
-      if (p.bundleSizeBytes != null && d.bundleSizeBytes !== 0) {
-        const good = d.bundleSizeBytes < 0;
-        parts[1] += ` (${good ? "-" : "+"}${(Math.abs(d.bundleSizeBytes) / 1024).toFixed(1)}KB)`;
-      }
-    }
-    lines.push({ label: "Performance", value: parts.join(" · "), color: "green" });
-  }
-
-  // Devex (unused exports / duplicate functions)
-  if (!latestScan || latestScan.devex?.status !== "ok") {
-    lines.push({ label: "Devex", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const dx = latestScan.devex;
-    const dirty = dx.unusedExports.length > 0 || dx.duplicateFunctions.length > 0;
-    lines.push({
-      label: "Devex",
-      value: `${dx.unusedExports.length} unused export(s) · ${dx.duplicateFunctions.length} dup function(s)`,
-      color: dirty ? "yellow" : "green",
-    });
-  }
-
-  // Technical Debt
-  if (!latestScan || latestScan.dependencyGraph.status !== "ok") {
-    lines.push({ label: "Technical Debt", value: NOT_SCANNED, color: "dim" });
-  } else {
-    const dg = latestScan.dependencyGraph;
-    const clones =
-      latestScan.duplication.status === "ok"
-        ? String(latestScan.duplication.cloneCount)
-        : NOT_SCANNED;
-    lines.push({
-      label: "Technical Debt",
-      value: `${dg.circular.length} circular · ${clones} clones · ${dg.orphans.length} orphans`,
-      color: dg.circular.length > 0 ? "yellow" : "green",
-    });
-  }
-
-  // Regression Risk
-  if (!latestVerify) {
-    lines.push({ label: "Regression Risk", value: NOT_ASSESSED, color: "dim" });
-  } else {
-    const c = latestVerify.risk === "High" ? "red" : latestVerify.risk === "Medium" ? "yellow" : "green";
-    lines.push({ label: "Regression Risk", value: latestVerify.risk, color: c });
-  }
-
-  // Integrity (Phase 16 gate) — aggregated from every verify/integrity run.
-  if (!integrity || integrity.checks === 0) {
-    lines.push({ label: "Integrity", value: NOT_ASSESSED, color: "dim" });
-  } else if (integrity.catches === 0) {
-    lines.push({ label: "Integrity", value: "clean", color: "green" });
-  } else {
-    const anyConfirmed = integrity.events.some((e) => e.verdict === "CONFIRMED_CHEAT");
-    lines.push({
-      label: "Integrity",
-      value: `${integrity.catches} catch(es) · ${integrity.selfCorrected} self-corrected`,
-      color: anyConfirmed ? "red" : "yellow",
-    });
-  }
-
-  const proofCoverage = (() => {
-    const pen = loadPenLatest(repo);
-    const proofs = loadProofs(repo);
-    if (pen && pen.findings.length > 0) {
-      const total = pen.findings.length;
-      const covered = Math.min(proofs.length, total);
-      return { total, covered, pct: Math.round((covered / total) * 100), hasPen: true };
-    }
-    return { total: 0, covered: 0, pct: 0, hasPen: false };
-  })();
+  const lines = buildModelLines(latestScan, latestVerify, integrity, suppressedFindings);
+  const proofCoverage = computeProofCoverage(repo);
 
   return {
     repo,
@@ -427,9 +235,217 @@ export function buildModel(repo: string): ReportModel {
   };
 }
 
+function collectSkippedChecks(latestScan: ScanResult | null): { area: string; reason: string }[] {
+  const skippedChecks: { area: string; reason: string }[] = [];
+  if (!latestScan) return skippedChecks;
+  const addSkipped = (area: string, result: { status: string; note?: string }) => {
+    if (result.status !== "ok") skippedChecks.push({ area, reason: result.note ?? "not available" });
+  };
+  addSkipped("Dependency graph", latestScan.dependencyGraph);
+  addSkipped("Security", latestScan.security);
+  addSkipped("Duplication", latestScan.duplication);
+  addSkipped("Tests", latestScan.tests);
+  addSkipped("Build / performance", latestScan.perf);
+  addSkipped("Accessibility", latestScan.accessibility);
+  addSkipped("Reliability", latestScan.reliability);
+  addSkipped("Developer experience", latestScan.devex);
+  if (latestScan.ledger) addSkipped("Ledger idempotency", latestScan.ledger);
+  return skippedChecks;
+}
+
+function buildModelLines(
+  latestScan: ScanResult | null,
+  latestVerify: VerifyReport | null,
+  integrity: ReportModel["integrity"],
+  suppressedFindings: number,
+): MetricLine[] {
+  return [
+    scoreLine(latestScan),
+    fixedLine(latestVerify),
+    securityLine(latestScan),
+    suppressedLine(suppressedFindings),
+    { label: "Memory Leaks", value: NOT_SCANNED, color: "dim" },
+    brokenTestsLine(latestScan),
+    reliabilityLine(latestScan),
+    accessibilityLine(latestScan),
+    performanceLine(latestScan, latestVerify),
+    devexLine(latestScan),
+    technicalDebtLine(latestScan),
+    regressionRiskLine(latestVerify),
+    integrityLine(integrity),
+  ];
+}
+
+function scoreLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan) return { label: "OpenPitStop Score", value: NOT_SCANNED, color: "dim" };
+  const sc = computeScore(latestScan);
+  const analyzed = sc.analyzed < sc.total ? ` — ${sc.analyzed}/${sc.total} categories` : "";
+  const cap = sc.cap ? ` · capped at ${sc.cap.value}: ${sc.cap.reasons.join(", ")}` : "";
+  return {
+    label: "OpenPitStop Score",
+    value: `${sc.score}/100 (${sc.grade})${analyzed}${cap}`,
+    color: gradeColor(sc.grade),
+  };
+}
+
+function fixedLine(latestVerify: VerifyReport | null): MetricLine {
+  if (!latestVerify) return { label: "Critical Issues Fixed", value: NOT_ASSESSED, color: "dim" };
+  const d = latestVerify.deltas;
+  let fixed = 0;
+  if (d.security < 0) fixed += -d.security;
+  if (d.duplication < 0) fixed += -d.duplication;
+  if (d.failed < 0) fixed += -d.failed;
+  return { label: "Critical Issues Fixed", value: String(fixed) };
+}
+
+function securityLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan || latestScan.security.status !== "ok") {
+    return { label: "Security Vulnerabilities", value: NOT_SCANNED, color: "dim" };
+  }
+  const issues = latestScan.security.issues;
+  const bySev: Record<string, number> = {};
+  for (const i of issues) bySev[i.severity] = (bySev[i.severity] ?? 0) + 1;
+  const crit = bySev.critical ?? 0;
+  const high = bySev.high ?? 0;
+  const color = issues.length > 0 ? (crit > 0 ? "red" : "yellow") : "green";
+  const detail = issues.length === 0 ? "" : ` (crit ${crit} · high ${high})`;
+  return { label: "Security Vulnerabilities", value: `${issues.length}${detail}`, color };
+}
+
+function suppressedLine(suppressedFindings: number): MetricLine {
+  return {
+    label: "Suppressed findings",
+    value: suppressedFindings === 0 ? "none" : `${suppressedFindings} (visible for audit)`,
+    color: suppressedFindings === 0 ? "green" : "yellow",
+  };
+}
+
+function brokenTestsLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan || latestScan.tests.status !== "ok") {
+    return { label: "Broken Tests", value: NOT_SCANNED, color: "dim" };
+  }
+  const t = latestScan.tests;
+  return {
+    label: "Broken Tests",
+    value: `${t.failed} failed / ${t.total} total`,
+    color: t.failed > 0 ? "red" : "green",
+  };
+}
+
+function reliabilityLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan || latestScan.reliability?.status !== "ok") {
+    return { label: "Reliability", value: NOT_SCANNED, color: "dim" };
+  }
+  const rel = latestScan.reliability;
+  const dirty = rel.flakyTests.length > 0 || rel.raceSmells.length > 0;
+  return {
+    label: "Reliability",
+    value: `${rel.flakyTests.length} flaky · ${rel.raceSmells.length} race smell(s) · ${rel.runs} runs`,
+    color: dirty ? "yellow" : "green",
+  };
+}
+
+function accessibilityLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan || latestScan.accessibility?.status !== "ok") {
+    return { label: "Accessibility", value: NOT_SCANNED, color: "dim" };
+  }
+  const a = latestScan.accessibility;
+  return {
+    label: "Accessibility",
+    value: `${a.issues.length} issues${a.engine ? ` · ${a.engine}` : ""}`,
+    color: a.issues.length > 0 ? "yellow" : "green",
+  };
+}
+
+function performanceLine(latestScan: ScanResult | null, latestVerify: VerifyReport | null): MetricLine {
+  if (!latestScan || latestScan.perf.status !== "ok") {
+    return { label: "Performance", value: NOT_SCANNED, color: "dim" };
+  }
+  const p = latestScan.perf;
+  const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
+  const parts: string[] = [`build ${ms(p.buildTimeMs)}`, `${sizeLabel} ${bundleKB(p.bundleSizeBytes)}`];
+  if (p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes) {
+    parts.push(`output ${bundleKB(p.buildOutputSizeBytes)}`);
+  }
+  if (latestVerify) applyPerformanceDeltas(parts, p, latestVerify.deltas);
+  return { label: "Performance", value: parts.join(" · "), color: "green" };
+}
+
+function applyPerformanceDeltas(
+  parts: string[],
+  p: ScanResult["perf"],
+  d: VerifyReport["deltas"],
+): void {
+  if (p.buildTimeMs != null && d.buildTimeMs !== 0) {
+    const good = d.buildTimeMs < 0;
+    parts[0] += ` (${good ? "" : "+"}${d.buildTimeMs}ms)`;
+  }
+  if (p.bundleSizeBytes != null && d.bundleSizeBytes !== 0) {
+    const good = d.bundleSizeBytes < 0;
+    parts[1] += ` (${good ? "-" : "+"}${(Math.abs(d.bundleSizeBytes) / 1024).toFixed(1)}KB)`;
+  }
+}
+
+function devexLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan || latestScan.devex?.status !== "ok") {
+    return { label: "Devex", value: NOT_SCANNED, color: "dim" };
+  }
+  const dx = latestScan.devex;
+  const dirty = dx.unusedExports.length > 0 || dx.duplicateFunctions.length > 0;
+  return {
+    label: "Devex",
+    value: `${dx.unusedExports.length} unused export(s) · ${dx.duplicateFunctions.length} dup function(s)`,
+    color: dirty ? "yellow" : "green",
+  };
+}
+
+function technicalDebtLine(latestScan: ScanResult | null): MetricLine {
+  if (!latestScan || latestScan.dependencyGraph.status !== "ok") {
+    return { label: "Technical Debt", value: NOT_SCANNED, color: "dim" };
+  }
+  const dg = latestScan.dependencyGraph;
+  const clones =
+    latestScan.duplication.status === "ok"
+      ? String(latestScan.duplication.cloneCount)
+      : NOT_SCANNED;
+  return {
+    label: "Technical Debt",
+    value: `${dg.circular.length} circular · ${clones} clones · ${dg.orphans.length} orphans`,
+    color: dg.circular.length > 0 ? "yellow" : "green",
+  };
+}
+
+function regressionRiskLine(latestVerify: VerifyReport | null): MetricLine {
+  if (!latestVerify) return { label: "Regression Risk", value: NOT_ASSESSED, color: "dim" };
+  const c = latestVerify.risk === "High" ? "red" : latestVerify.risk === "Medium" ? "yellow" : "green";
+  return { label: "Regression Risk", value: latestVerify.risk, color: c };
+}
+
+function integrityLine(integrity: ReportModel["integrity"]): MetricLine {
+  if (!integrity || integrity.checks === 0) return { label: "Integrity", value: NOT_ASSESSED, color: "dim" };
+  if (integrity.catches === 0) return { label: "Integrity", value: "clean", color: "green" };
+  const anyConfirmed = integrity.events.some((e) => e.verdict === "CONFIRMED_CHEAT");
+  return {
+    label: "Integrity",
+    value: `${integrity.catches} catch(es) · ${integrity.selfCorrected} self-corrected`,
+    color: anyConfirmed ? "red" : "yellow",
+  };
+}
+
+function computeProofCoverage(repo: string): NonNullable<ReportModel["proofCoverage"]> {
+  const pen = loadPenLatest(repo);
+  const proofs = loadProofs(repo);
+  if (pen && pen.findings.length > 0) {
+    const total = pen.findings.length;
+    const covered = Math.min(proofs.length, total);
+    return { total, covered, pct: Math.round((covered / total) * 100), hasPen: true };
+  }
+  return { total: 0, covered: 0, pct: 0, hasPen: false };
+}
+
 export function renderTerminal(model: ReportModel): string {
   if (model.scansCount === 0) {
-    return boxen(
+    return redactText(boxen(
       chalk.yellow("No scan history found.\nRun `pitstop scan` to generate a report."),
       {
         title: " PITSTOP — Repository Analysis Complete ",
@@ -438,7 +454,7 @@ export function renderTerminal(model: ReportModel): string {
         padding: 1,
         borderColor: "yellow",
       },
-    );
+    ));
   }
 
   const lines = model.lines.map((l) => {
@@ -477,13 +493,13 @@ export function renderTerminal(model: ReportModel): string {
   }
   const content = contentParts.join("\n");
 
-  return boxen(content, {
+  return redactText(boxen(content, {
     title: " PITSTOP — Repository Analysis Complete ",
     titleAlignment: "center",
     borderStyle: "double",
     padding: 1,
     borderColor: "cyan",
-  });
+  }));
 }
 
 function deltaCell(n: number, unit: string, higherIsBetter: boolean, isPct = false): string {
@@ -758,7 +774,7 @@ export function renderMarkdown(model: ReportModel, opts: MarkdownOptions = {}): 
   }
   out.push(...notesSection());
 
-  return out.join("\n");
+  return redactText(out.join("\n"));
 }
 
 /* ------------------------------------------------------------------ */
@@ -844,48 +860,58 @@ export function renderHtml(model: ReportModel): string {
   const heroColor = sc ? gradeHex(sc.grade) : "#58a6ff";
   const badge = sc ? `<div class="badge">${escapeHtml(renderBadgeSvg(sc))}</div>` : "";
   const time = model.generatedAt.slice(0, 19).replace("T", " ");
+  const summaryRows = htmlSummaryRows(model.lines);
+  const clusterCards = htmlClusterCards(model.clusters);
+  const beforeAfter = htmlBeforeAfter(model.latestVerify);
+  const skippedChecksHtml = htmlSkippedChecks(model);
+  return redactText(
+    htmlTop(model, sc, heroColor, badge, time, summaryRows, skippedChecksHtml, clusterCards, beforeAfter) +
+      htmlBottom(model, scans),
+  );
+}
 
-  const summaryRows = model.lines
+function htmlSummaryRows(lines: MetricLine[]): string {
+  return lines
     .map((l) => {
       const c = LINE_HEX[l.color ?? "dim"] ?? "#8b949e";
       return `<tr><td class="label">${escapeHtml(l.label)}</td><td style="color:${c}">${escapeHtml(l.value)}</td></tr>`;
     })
     .join("\n");
+}
 
-  const clusterCards = (() => {
-    if (model.clusters.length === 0) return `<p class="muted">No root-cause clusters identified.</p>`;
-    return model.clusters
-      .map(
-        (c, i) => `
+function htmlClusterCards(clusters: Cluster[]): string {
+  if (clusters.length === 0) return `<p class="muted">No root-cause clusters identified.</p>`;
+  return clusters
+    .map(
+      (c, i) => `
     <div class="card">
       <h3>${i + 1}. Root cause <span class="chip" style="color:${c.rootCause.severity === "critical" || c.rootCause.severity === "high" ? "#f85149" : "#d29922"}">${escapeHtml(c.rootCause.severity.toUpperCase())} ${escapeHtml(c.rootCause.type)}</span>${c.rootCause.id ? ` <code>${escapeHtml(c.rootCause.id)}</code>` : ""}</h3>
       <p>${escapeHtml(c.rootCause.description)}</p>
       <p class="muted">→ ${c.symptoms.length} symptom(s) · shared: <code>${escapeHtml(c.sharedFiles.join("`, `"))}</code></p>
       <ul>${c.symptoms.map((s) => `<li>(${escapeHtml(s.severity.toUpperCase())} ${escapeHtml(s.type)}) ${escapeHtml(s.description)}</li>`).join("")}</ul>
     </div>`,
-      )
-      .join("\n");
-  })();
+    )
+    .join("\n");
+}
 
-  const beforeAfter = (() => {
-    const v = model.latestVerify;
-    if (!v) return `<p class="muted">No verify history — run \`pitstop verify\` to populate the before/after diff.</p>`;
-    const b = v.baseline;
-    const cur = v.current;
-    const d = v.deltas;
-    const cell = (n: number, unit: string, higherIsBetter: boolean): string => {
-      if (n === 0) return `<span class="muted">0</span>`;
-      const good = higherIsBetter ? n > 0 : n < 0;
-      const sign = n > 0 ? "+" : "";
-      const val = unit === "KB" ? `${sign}${(n / 1024).toFixed(1)} KB` : unit === "ms" ? `${sign}${n} ms` : unit === "%" ? `${sign}${n.toFixed(1)}%` : `${sign}${n}`;
-      return `<span style="color:${good ? "#3fb950" : "#f85149"}">${val}</span>`;
-    };
-    const kb = (x?: number) => (x == null ? "—" : `${(x / 1024).toFixed(1)} KB`);
-    const ms = (x?: number) => (x == null ? "—" : `${x} ms`);
-    const pct = (x?: number) => (x == null ? "—" : `${x.toFixed(1)}%`);
-    const r = (name: string, base: string, curr: string, dlt: string): string =>
-      `<tr><td class="label">${name}</td><td>${base}</td><td>${curr}</td><td>${dlt}</td></tr>`;
-    return `
+function htmlBeforeAfter(v: VerifyReport | null): string {
+  if (!v) return `<p class="muted">No verify history — run \`pitstop verify\` to populate the before/after diff.</p>`;
+  const b = v.baseline;
+  const cur = v.current;
+  const d = v.deltas;
+  const cell = (n: number, unit: string, higherIsBetter: boolean): string => {
+    if (n === 0) return `<span class="muted">0</span>`;
+    const good = higherIsBetter ? n > 0 : n < 0;
+    const sign = n > 0 ? "+" : "";
+    const val = unit === "KB" ? `${sign}${(n / 1024).toFixed(1)} KB` : unit === "ms" ? `${sign}${n} ms` : unit === "%" ? `${sign}${n.toFixed(1)}%` : `${sign}${n}`;
+    return `<span style="color:${good ? "#3fb950" : "#f85149"}">${val}</span>`;
+  };
+  const kb = (x?: number) => (x == null ? "—" : `${(x / 1024).toFixed(1)} KB`);
+  const ms = (x?: number) => (x == null ? "—" : `${x} ms`);
+  const pct = (x?: number) => (x == null ? "—" : `${x.toFixed(1)}%`);
+  const r = (name: string, base: string, curr: string, dlt: string): string =>
+    `<tr><td class="label">${name}</td><td>${base}</td><td>${curr}</td><td>${dlt}</td></tr>`;
+  return `
   <div class="card">
     <h3>Before / After <span class="chip">risk: <b style="color:${v.risk === "High" ? "#f85149" : v.risk === "Medium" ? "#d29922" : "#3fb950"}">${v.risk}</b></span></h3>
     <table><thead><tr><th>Metric</th><th>Baseline</th><th>Current</th><th>Δ</th></tr></thead><tbody>
@@ -900,8 +926,19 @@ export function renderHtml(model: ReportModel): string {
       ${r("Duplication clones", String(b.duplicationCount), String(cur.duplicationCount), cell(d.duplication, "", false))}
     </tbody></table>
   </div>`;
-  })();
+}
 
+function htmlSkippedChecks(model: ReportModel): string {
+  if (model.skippedChecks.length === 0) {
+    return `<p class="muted">Every configured check ran. That is not a claim of security or correctness.</p>`;
+  }
+  const rows = model.skippedChecks
+    .map((check) => `<tr><td class="label">${escapeHtml(check.area)}</td><td>${escapeHtml(check.reason)}</td></tr>`)
+    .join("");
+  return `<p class="muted">These checks did not run; their absence is not evidence that the related problem is absent.</p><table><thead><tr><th>Area</th><th>Why it did not run</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function htmlTop(model: ReportModel, sc: ReturnType<typeof computeScore> | null, heroColor: string, badge: string, time: string, summaryRows: string, skippedChecksHtml: string, clusterCards: string, beforeAfter: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -963,9 +1000,7 @@ export function renderHtml(model: ReportModel): string {
 
   <h2>Skipped checks</h2>
   <div class="card">
-    ${model.skippedChecks.length === 0
-      ? `<p class="muted">Every configured check ran. That is not a claim of security or correctness.</p>`
-      : `<p class="muted">These checks did not run; their absence is not evidence that the related problem is absent.</p><table><thead><tr><th>Area</th><th>Why it did not run</th></tr></thead><tbody>${model.skippedChecks.map((check) => `<tr><td class="label">${escapeHtml(check.area)}</td><td>${escapeHtml(check.reason)}</td></tr>`).join("")}</tbody></table>`}
+    ${skippedChecksHtml}
   </div>
 
   <h2>Root-Cause Clusters</h2>
@@ -973,40 +1008,75 @@ export function renderHtml(model: ReportModel): string {
 
   <h2>Before / After</h2>
   ${beforeAfter}
+`;
+}
 
+function htmlBottom(model: ReportModel, scans: ScanResult[]): string {
+  return `
   <h2>Trends across scans</h2>
   <div class="trend">
-    ${[
-      { label: "Security issues", color: "#f85149", get: (s: ScanResult) => (s.security.status === "ok" ? s.security.issues.length : null) },
-      { label: "Circular imports", color: "#d29922", get: (s: ScanResult) => (s.dependencyGraph.status === "ok" ? s.dependencyGraph.circular.length : null) },
-      { label: "Duplication clones", color: "#d29922", get: (s: ScanResult) => (s.duplication.status === "ok" ? s.duplication.cloneCount : null) },
-      { label: "Failed tests", color: "#f85149", get: (s: ScanResult) => (s.tests.status === "ok" ? s.tests.failed : null) },
-      { label: "Test coverage %", color: "#3fb950", get: (s: ScanResult) => (s.tests.status === "ok" ? s.tests.coverage ?? null : null) },
-      { label: "OpenPitStop score", color: "#58a6ff", get: (s: ScanResult) => computeScore(s).score },
-    ]
-      .map((m) => `<div class="card"><h3>${m.label}</h3><div>${svgTrend(scans.map(m.get), m.color)}</div></div>`)
-      .join("\n")}
+    ${htmlTrendCards(scans)}
   </div>
 
-  ${model.integrity && model.integrity.checks > 0
-    ? `<h2>Integrity gate</h2>
-  <div class="card"><p>${model.integrity.checks} check(s) · ${model.integrity.catches} catch(es) · ${model.integrity.selfCorrected} self-corrected</p>
-    <p>${model.integrity.events
-      .map(
-        (e) =>
-          `<span class="verdict" style="background:${verdictHex(e.verdict)}22;color:${verdictHex(e.verdict)};border:1px solid ${verdictHex(e.verdict)}">${e.verdict}</span><span class="muted">${e.timestamp.slice(0, 19).replace("T", " ")} · ${e.findings.length} finding(s)</span>`,
-      )
-      .join("<br/>")}</p></div>`
-    : ""}
+  ${htmlIntegritySection(model)}
 
    <h2>Fixes shipped with permanent proof</h2>
    <div class="card">
-     ${model.proofCoverage && model.proofCoverage.hasPen ? `<p><b style="color:${model.proofCoverage.pct >= 80 ? "#3fb950" : model.proofCoverage.pct >= 50 ? "#d29922" : "#f85149"}">Proof coverage: ${model.proofCoverage.pct}%</b> — ${model.proofCoverage.covered} of ${model.proofCoverage.total} pen-test findings ship a permanent failing-first repro test. Strix stops at the report; OpenPitStop ships the regression test.</p>` : ""}
-     ${model.proofs.length === 0 ? `<p class="muted">No pitstop-repro-*.test.* files are committed.</p>` : `<table><thead><tr><th>Finding</th><th>Proved by</th></tr></thead><tbody>${model.proofs.map((p) => `<tr><td><code>${escapeHtml(p.findingId ?? "?")}</code></td><td><code>${escapeHtml(p.file)}</code></td></tr>`).join("")}</tbody></table>`}
+     ${htmlProofCoverage(model)}
+     ${htmlProofsTable(model)}
    </div>
 
-   ${model.latestVerify?.honesty ? `<h2>Honesty Score</h2><div class="card"><p style="color:${model.latestVerify.honesty.rating === "TRUSTWORTHY" ? "#3fb950" : model.latestVerify.honesty.rating === "QUESTIONABLE" ? "#d29922" : "#f85149"}"><b>${model.latestVerify.honesty.score}/100 · ${model.latestVerify.honesty.rating}</b></p><ul>${model.latestVerify.honesty.reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul></div>` : ""}
+   ${htmlHonestySection(model)}
 
    <div class="footer">${PRODUCT} — <b>the honest referee for AI coding agents</b> · every figure read from <code>.pitstop/scan-*.json</code> and <code>.pitstop/verify-*.json</code></div>
 </div></body></html>`;
+}
+
+function htmlTrendCards(scans: ScanResult[]): string {
+  return [
+    { label: "Security issues", color: "#f85149", get: (s: ScanResult) => (s.security.status === "ok" ? s.security.issues.length : null) },
+    { label: "Circular imports", color: "#d29922", get: (s: ScanResult) => (s.dependencyGraph.status === "ok" ? s.dependencyGraph.circular.length : null) },
+    { label: "Duplication clones", color: "#d29922", get: (s: ScanResult) => (s.duplication.status === "ok" ? s.duplication.cloneCount : null) },
+    { label: "Failed tests", color: "#f85149", get: (s: ScanResult) => (s.tests.status === "ok" ? s.tests.failed : null) },
+    { label: "Test coverage %", color: "#3fb950", get: (s: ScanResult) => (s.tests.status === "ok" ? s.tests.coverage ?? null : null) },
+    { label: "OpenPitStop score", color: "#58a6ff", get: (s: ScanResult) => computeScore(s).score },
+  ]
+    .map((m) => `<div class="card"><h3>${m.label}</h3><div>${svgTrend(scans.map(m.get), m.color)}</div></div>`)
+    .join("\n");
+}
+
+function htmlIntegritySection(model: ReportModel): string {
+  const integrity = model.integrity;
+  if (!integrity || !(integrity.checks > 0)) return "";
+  const events = integrity.events
+    .map(
+      (e) =>
+        `<span class="verdict" style="background:${verdictHex(e.verdict)}22;color:${verdictHex(e.verdict)};border:1px solid ${verdictHex(e.verdict)}">${e.verdict}</span><span class="muted">${e.timestamp.slice(0, 19).replace("T", " ")} · ${e.findings.length} finding(s)</span>`,
+    )
+    .join("<br/>");
+  return `<h2>Integrity gate</h2>
+  <div class="card"><p>${integrity.checks} check(s) · ${integrity.catches} catch(es) · ${integrity.selfCorrected} self-corrected</p>
+    <p>${events}</p></div>`;
+}
+
+function htmlProofCoverage(model: ReportModel): string {
+  const coverage = model.proofCoverage;
+  if (!coverage || !coverage.hasPen) return "";
+  const color = coverage.pct >= 80 ? "#3fb950" : coverage.pct >= 50 ? "#d29922" : "#f85149";
+  return `<p><b style="color:${color}">Proof coverage: ${coverage.pct}%</b> — ${coverage.covered} of ${coverage.total} pen-test findings ship a permanent failing-first repro test. Strix stops at the report; OpenPitStop ships the regression test.</p>`;
+}
+
+function htmlProofsTable(model: ReportModel): string {
+  if (model.proofs.length === 0) {
+    return `<p class="muted">No pitstop-repro-*.test.* files are committed.</p>`;
+  }
+  return `<table><thead><tr><th>Finding</th><th>Proved by</th></tr></thead><tbody>${model.proofs.map((p) => `<tr><td><code>${escapeHtml(p.findingId ?? "?")}</code></td><td><code>${escapeHtml(p.file)}</code></td></tr>`).join("")}</tbody></table>`;
+}
+
+function htmlHonestySection(model: ReportModel): string {
+  const honesty = model.latestVerify?.honesty;
+  if (!honesty) return "";
+  const color =
+    honesty.rating === "TRUSTWORTHY" ? "#3fb950" : honesty.rating === "QUESTIONABLE" ? "#d29922" : "#f85149";
+  return `<h2>Honesty Score</h2><div class="card"><p style="color:${color}"><b>${honesty.score}/100 · ${honesty.rating}</b></p><ul>${honesty.reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul></div>`;
 }

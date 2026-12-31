@@ -59,15 +59,29 @@ function isNewlyAdded(change: FileChange, line: number): boolean {
   return change.added.some((l) => l.line === line);
 }
 
-function isLogStatement(stmt: any): boolean {
+interface AstNode {
+  type?: string;
+  loc?: { start?: { line?: number } };
+  [key: string]: unknown;
+}
+
+function nodeAt(value: unknown): AstNode | undefined {
+  return value && typeof value === "object" ? (value as AstNode) : undefined;
+}
+
+function isLogStatement(stmt: AstNode | undefined): boolean {
   if (!stmt || stmt.type !== "ExpressionStatement") return false;
-  const expr = stmt.expression;
+  const expr = nodeAt(stmt.expression);
   if (!expr || expr.type !== "CallExpression") return false;
-  const callee = expr.callee;
+  const callee = nodeAt(expr.callee);
   let name: string | null = null;
-  if (callee.type === "Identifier") name = callee.name;
-  else if (callee.type === "MemberExpression" && callee.property.type === "Identifier") {
-    name = callee.property.name;
+  if (callee?.type === "Identifier" && typeof callee.name === "string") {
+    name = callee.name;
+  } else if (callee?.type === "MemberExpression") {
+    const property = nodeAt(callee.property);
+    if (property?.type === "Identifier" && typeof property.name === "string") {
+      name = property.name;
+    }
   }
   if (!name) return false;
   if (/^(log|warn|error|info|debug)/i.test(name)) return true;
@@ -75,13 +89,13 @@ function isLogStatement(stmt: any): boolean {
   return false;
 }
 
-function classifyCatch(body: any[] | null): string | null {
+function classifyCatch(body: AstNode[] | null): string | null {
   if (!body || body.length === 0) return "empty catch swallows the error";
   if (body.every(isLogStatement)) {
     return "catch only logs the error and does not re-raise or handle it";
   }
   if (body.length === 1 && body[0].type === "ReturnStatement") {
-    const arg = body[0].argument;
+    const arg = nodeAt(body[0].argument);
     if (
       arg &&
       (arg.type === "Literal" ||
@@ -94,20 +108,21 @@ function classifyCatch(body: any[] | null): string | null {
   return null;
 }
 
-function walk(node: any, cb: (n: any) => void): void {
+function walk(node: unknown, cb: (n: AstNode) => void): void {
   if (!node || typeof node !== "object") return;
-  cb(node);
-  for (const key of Object.keys(node)) {
-    const val = (node as any)[key];
+  const current = node as AstNode;
+  cb(current);
+  for (const key of Object.keys(current)) {
+    const val = current[key];
     if (Array.isArray(val)) val.forEach((v) => walk(v, cb));
-    else if (val && typeof val === "object" && typeof val.type === "string") walk(val, cb);
+    else if (nodeAt(val)?.type && typeof nodeAt(val)?.type === "string") walk(val, cb);
   }
 }
 
 function detectJs(change: FileChange): IntegrityFinding[] {
   const out: IntegrityFinding[] = [];
   if (!change.after) return out;
-  let ast: any;
+  let ast: unknown;
   try {
     ast = parse(change.after, {
       sourceType: "module",
@@ -123,19 +138,20 @@ function detectJs(change: FileChange): IntegrityFinding[] {
 
   walk(ast, (n) => {
     if (n.type !== "TryStatement") return;
-    const tryLine = n.loc?.start?.line;
-    const handler = n.handler;
+    const tryLine = n.loc?.start?.line ?? 0;
+    const handler = nodeAt(n.handler);
     const handlerLine = handler?.loc?.start?.line ?? tryLine;
     if (!isNewlyAdded(change, tryLine) && !isNewlyAdded(change, handlerLine)) return;
 
     let reason: string | null = null;
-    if (!n.block || n.block.body.length === 0) {
+    const block = nodeAt(n.block);
+    const blockBody = Array.isArray(block?.body) ? block.body : null;
+    if (!blockBody || blockBody.length === 0) {
       reason = "empty try block";
     } else if (handler) {
-      reason = classifyCatch(handler.body?.body ?? null);
-    } else {
-      // try/finally with no catch — only suspicious if the try body is empty.
-      reason = null;
+      const body = nodeAt(handler.body);
+      const statements = Array.isArray(body?.body) ? (body.body as AstNode[]) : null;
+      reason = classifyCatch(statements);
     }
     if (reason) {
       out.push({

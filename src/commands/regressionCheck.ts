@@ -8,6 +8,7 @@ import {
   checkRegressionEvidence,
 } from "../verify/regression.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 const MARK = (pass: boolean | null) =>
   pass === null ? chalk.yellow("?") : pass ? chalk.green("✓") : chalk.red("✗");
@@ -59,13 +60,13 @@ export const regressionCheck = new Command("regression-check")
         sha: result.candidateSha,
       });
       if (opts.json) {
-        console.log(JSON.stringify({ recorded: file, checks: checks.length, candidateSha: result.candidateSha }, null, 2));
+        console.log(JSON.stringify(redactDeep({ recorded: file, checks: checks.length, candidateSha: result.candidateSha }), null, 2));
       } else {
         console.log(
-          boxen(
+          redactText(boxen(
             `recorded ${checks.length} check(s) as the regression baseline\n\n${chalk.dim(file)}\n\n${chalk.dim("future runs compare against this sealed evidence: --baseline-evidence")}`,
             { title: " PITSTOP — Regression Baseline ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" },
-          ),
+          )),
         );
       }
       return;
@@ -74,7 +75,7 @@ export const regressionCheck = new Command("regression-check")
     result = sealRegressionResult(result);
 
     if (opts.json) {
-      console.log(JSON.stringify({
+      console.log(JSON.stringify(redactDeep({
         repo: result.repo,
         command: result.command,
         baseline: { ref: result.baselineRef, sha: result.baselineSha, suiteExit: result.baselineSuiteExit },
@@ -88,10 +89,8 @@ export const regressionCheck = new Command("regression-check")
         reasons: result.reasons,
         notes: result.notes,
         sealedPath: result.sealedPath,
-      }, null, 2));
+      }), null, 2));
     } else {
-      const baselineById = new Map(result.entries.map((e) => [e.id, e.baselinePass]));
-      const candidateById = new Map(result.entries.map((e) => [e.id, e.candidatePass]));
       const listChecks = (pass: boolean | null) =>
         result.entries
           .filter((e) => e.baselinePass === pass)
@@ -120,16 +119,16 @@ export const regressionCheck = new Command("regression-check")
         (result.entries.length > 14 ? chalk.dim(`\n  … ${result.entries.length - 14} more`) : "");
 
       console.log(
-        boxen(`BASELINE\n${baselineBlock}`, { title: " PREVIOUSLY VERIFIED ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" }),
+        redactText(boxen(`BASELINE\n${baselineBlock}`, { title: " PREVIOUSLY VERIFIED ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" })),
       );
       console.log(
-        boxen(`CANDIDATE\n${candidateBlock}`, { title: " CURRENT RESULTS ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.regressions.length || result.newFailures.length ? "red" : "green" }),
+        redactText(boxen(`CANDIDATE\n${candidateBlock}`, { title: " CURRENT RESULTS ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.regressions.length || result.newFailures.length ? "red" : "green" })),
       );
 
       const regressionList = [...result.regressions, ...result.newFailures];
       const verdictColor: any = result.verdict === "NO_REGRESSION" ? "green" : result.verdict === "UNPROVEN" ? "yellow" : "red";
       console.log(
-        boxen(
+        redactText(boxen(
           (regressionList.length
             ? `${chalk.bold("REGRESSION:")}\n  ${regressionList.map((id) => chalk.red(id)).join("\n  ")}\n\n`
             : "") +
@@ -139,7 +138,7 @@ export const regressionCheck = new Command("regression-check")
             (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`· ${n}`)).join("\n") : "") +
             `\n\n${chalk.dim("only previously-passing behavior that now fails is a regression — flaky checks (with --runs >1) are UNPROVEN, not regressions")}`,
           { title: " VERDICT ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: verdictColor },
-        ),
+        )),
       );
       if (result.sealedPath) {
         console.log(chalk.dim(`\nSealed evidence written to ${result.sealedPath}\n`));

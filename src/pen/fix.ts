@@ -17,7 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { generatePenRepro } from "../repro/pen.js";
-import type { PenFinding, PenResult } from "./types.js";
+import type { PenResult } from "./types.js";
 
 export interface PenFixOutcome {
   repros: { findingId: string; file: string }[];

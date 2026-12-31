@@ -75,7 +75,7 @@ function stripComments(content: string, extension: string): { code: string; comm
   let commentLines = 0;
   let quote: string | null = null;
   let block: "c" | "lua" | null = null;
-  let atLineStart = true;
+  let _atLineStart = true;
   const length = content.length;
   for (let index = 0; index < length; index += 1) {
     const char = content[index];
@@ -87,7 +87,7 @@ function stripComments(content: string, extension: string): { code: string; comm
         index += 1;
       } else {
         out += char === "\n" ? "\n" : " ";
-        if (char === "\n") { atLineStart = true; commentLines += 1; }
+        if (char === "\n") { _atLineStart = true; commentLines += 1; }
       }
       continue;
     }
@@ -98,7 +98,7 @@ function stripComments(content: string, extension: string): { code: string; comm
         index += 1;
       } else {
         out += char === "\n" ? "\n" : " ";
-        if (char === "\n") { atLineStart = true; commentLines += 1; }
+        if (char === "\n") { _atLineStart = true; commentLines += 1; }
       }
       continue;
     }
@@ -112,7 +112,7 @@ function stripComments(content: string, extension: string): { code: string; comm
         // A single-line string that reaches a newline ends here in every
         // generic language this indexer accepts.
         quote = null;
-        atLineStart = true;
+        _atLineStart = true;
       }
       continue;
     }
@@ -132,50 +132,50 @@ function stripComments(content: string, extension: string): { code: string; comm
         continue;
       }
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if ((extension === ".vb" || extension === ".vbs") && char === "'") {
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if (char === "#" && hashAlways && !HASH_DIRECTIVE_EXTENSIONS.has(extension)) {
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if (char === "%" && percentComments) {
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if (char === "!" && bangComments) {
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if (char === ";" && semicolonComments) {
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if (char === "/" && next === "/" && slashComments) {
       while (index < length && content[index] !== "\n") { out += " "; index += 1; }
-      if (index < length) { out += "\n"; atLineStart = true; }
+      if (index < length) { out += "\n"; _atLineStart = true; }
       commentLines += 1;
       continue;
     }
     if (char === "\"" || char === "\'" || char === "`") quote = char;
     out += char;
-    if (char === "\n") atLineStart = true;
-    else if (char !== " " && char !== "\t" && char !== "\r") atLineStart = false;
+    if (char === "\n") _atLineStart = true;
+    else if (char !== " " && char !== "\t" && char !== "\r") _atLineStart = false;
   }
   return { code: out, commentLines };
 }

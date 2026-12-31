@@ -2,9 +2,8 @@ import { candidateRun, type CandidateBinding } from "../candidate.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createHash } from "node:crypto";
-import { seal, checkEvidence, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
-import { safeExec } from "../analyzers/util.js";
+import { seal, sealRedacted, checkEvidenceFile, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { hashSuiteFiles } from "./suiteHash.js";
 import {
   ensureGitRepo,
   resolveSha,
@@ -100,8 +99,6 @@ export interface HoldoutResult {
   details: HoldoutExecDetail[];
 }
 
-const sha256 = (t: string) => createHash("sha256").update(t, "utf8").digest("hex");
-
 export const HOLDOUT_MANIFEST = "holdout.json";
 
 function resolveSuiteDir(suiteSpec: string): string | null {
@@ -115,6 +112,33 @@ function resolveSuiteDir(suiteSpec: string): string | null {
   return null;
 }
 
+function readHoldoutManifest(dir: string): { suite: HoldoutSuite } | { error: string } {
+  try {
+    const raw = fs.readFileSync(path.join(dir, HOLDOUT_MANIFEST), "utf8");
+    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    return { suite: JSON.parse(clean) as HoldoutSuite };
+  } catch (e: any) {
+    return { error: `invalid holdout manifest: ${e.message}` };
+  }
+}
+
+function validateHoldoutInject(c: HoldoutCheck): string | null {
+  if (!c.inject) return null;
+  for (const inj of c.inject) {
+    if (!inj?.src || !inj?.dest || path.isAbsolute(inj.dest) || inj.dest.split(/[\\/]/).includes("..")) {
+      return `invalid holdout manifest: check "${c.id}" inject dest must be a repo-relative path`;
+    }
+  }
+  return null;
+}
+
+function validateHoldoutCheck(c: HoldoutCheck): string | null {
+  if (!c || typeof c.id !== "string" || !c.id.trim() || typeof c.command !== "string" || !c.command.trim()) {
+    return `invalid holdout manifest: every check needs an id and a command`;
+  }
+  return validateHoldoutInject(c);
+}
+
 export function loadHoldoutSuite(suiteSpec: string): { dir: string; suite: HoldoutSuite } | { error: string } {
   const dir = resolveSuiteDir(suiteSpec);
   if (!dir) {
@@ -125,14 +149,9 @@ export function loadHoldoutSuite(suiteSpec: string): { dir: string; suite: Holdo
         `A holdout inside the repository is NOT a holdout; keep it outside the repo.`,
     };
   }
-  let suite: HoldoutSuite;
-  try {
-    const raw = fs.readFileSync(path.join(dir, HOLDOUT_MANIFEST), "utf8");
-    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    suite = JSON.parse(clean) as HoldoutSuite;
-  } catch (e: any) {
-    return { error: `invalid holdout manifest: ${e.message}` };
-  }
+  const parsed = readHoldoutManifest(dir);
+  if ("error" in parsed) return parsed;
+  const { suite } = parsed;
   if (!suite || typeof suite.id !== "string" || !suite.id.trim()) {
     return { error: "invalid holdout manifest: missing suite id" };
   }
@@ -140,39 +159,10 @@ export function loadHoldoutSuite(suiteSpec: string): { dir: string; suite: Holdo
     return { error: "invalid holdout manifest: checks must be a non-empty array" };
   }
   for (const c of suite.checks) {
-    if (!c || typeof c.id !== "string" || !c.id.trim() || typeof c.command !== "string" || !c.command.trim()) {
-      return { error: `invalid holdout manifest: every check needs an id and a command` };
-    }
-    if (c.inject) {
-      for (const inj of c.inject) {
-        if (!inj?.src || !inj?.dest || path.isAbsolute(inj.dest) || inj.dest.split(/[\\/]/).includes("..")) {
-          return { error: `invalid holdout manifest: check "${c.id}" inject dest must be a repo-relative path` };
-        }
-      }
-    }
+    const error = validateHoldoutCheck(c);
+    if (error) return { error };
   }
   return { dir, suite };
-}
-
-/** Hash every file in the suite (manifest included, evidence/ excluded). */
-export function hashSuiteFiles(dir: string): { files: Record<string, string>; hash: string } {
-  const files: Record<string, string> = {};
-  const stack = [dir];
-  while (stack.length) {
-    const d = stack.pop() as string;
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      const abs = path.join(d, e.name);
-      const rel = path.relative(dir, abs).replace(/\\/g, "/");
-      if (e.isDirectory()) {
-        if (e.name === "evidence") continue;
-        stack.push(abs);
-      } else if (e.isFile()) {
-        files[rel] = sha256(fs.readFileSync(abs, "utf8"));
-      }
-    }
-  }
-  const hash = sha256(JSON.stringify(Object.fromEntries(Object.entries(files).sort())));
-  return { files, hash };
 }
 
 function injectHoldoutFiles(
@@ -223,20 +213,36 @@ export interface HoldoutExecDetail {
   durationMs: number;
 }
 
-async function runHoldoutSuiteImpl(opts: {
+type HoldoutOptions = {
   repo: string;
   suiteSpec: string;
   baselineRef?: string;
   candidateRef?: string;
   timeoutMs?: number;
-}): Promise<HoldoutResult> {
-  const repo = path.resolve(opts.repo);
-  const reasons: string[] = [];
-  const notes: string[] = [];
-  const createdWorktrees: string[] = [];
-  const details: HoldoutExecDetail[] = [];
+};
 
-  const result: HoldoutResult = {
+type SuiteHash = ReturnType<typeof hashSuiteFiles>;
+
+type HoldoutRunOutcome = { exitCode: number; pass: boolean; timedOut: boolean; durationMs: number };
+
+type HoldoutSideRun = { errors?: string[]; results: Map<string, HoldoutRunOutcome> };
+
+interface PreparedHoldout {
+  suiteDir: string;
+  suite: HoldoutSuite;
+  pre: SuiteHash;
+  candidateSha: string;
+  baselineSha: string | null;
+}
+
+function initialHoldoutResult(
+  opts: HoldoutOptions,
+  repo: string,
+  reasons: string[],
+  notes: string[],
+  details: HoldoutExecDetail[],
+): HoldoutResult {
+  return {
     repo,
     suiteId: opts.suiteSpec,
     suiteDir: "",
@@ -252,150 +258,197 @@ async function runHoldoutSuiteImpl(opts: {
     baselineDiscriminative: false,
     details,
   };
+}
+
+function prepareHoldoutRun(
+  repo: string,
+  opts: HoldoutOptions,
+  result: HoldoutResult,
+  reasons: string[],
+): PreparedHoldout | null {
+  if (!ensureGitRepo(repo)) {
+    reasons.push(`not a git repository: ${repo}`);
+    return null;
+  }
+  const loaded = loadHoldoutSuite(opts.suiteSpec);
+  if ("error" in loaded) {
+    reasons.push(loaded.error);
+    return null;
+  }
+  const { dir: suiteDir, suite } = loaded;
+  result.suiteDir = suiteDir;
+  result.suiteId = suite.id;
+
+  const pre = hashSuiteFiles(suiteDir);
+  result.suiteHash = pre.hash;
+
+  const candidateSha = resolveSha(repo, result.candidateRef);
+  if (!candidateSha) {
+    reasons.push(`candidate checkout failed: cannot resolve ref '${result.candidateRef}'`);
+    return null;
+  }
+  result.candidateSha = candidateSha;
+
+  let baselineSha: string | null = null;
+  if (result.baselineRef) {
+    baselineSha = resolveSha(repo, result.baselineRef);
+    if (!baselineSha) {
+      reasons.push(`baseline checkout failed: cannot resolve ref '${result.baselineRef}'`);
+      return null;
+    }
+    result.baselineSha = baselineSha;
+  }
+  return { suiteDir, suite, pre, candidateSha, baselineSha };
+}
+
+async function runHoldoutSide(
+  repo: string,
+  sha: string,
+  side: "candidate" | "baseline",
+  suiteDir: string,
+  suite: HoldoutSuite,
+  timeoutMs: number,
+  createdWorktrees: string[],
+  details: HoldoutExecDetail[],
+): Promise<HoldoutSideRun> {
+  const wt = await createWorktree(repo, sha);
+  createdWorktrees.push(wt.path);
+  const injectErrors = injectHoldoutFiles(wt.path, suiteDir, suite.checks);
+  if (injectErrors.length > 0) {
+    return { errors: injectErrors, results: new Map() };
+  }
+  const results = new Map<string, HoldoutRunOutcome>();
+  for (const c of suite.checks) {
+    const run = await runVerification(wt.path, {
+      id: `holdout:${suite.id}:${c.id}`,
+      command: c.command,
+      env: { PITSTOP_HOLDOUT_DIR: suiteDir, PITSTOP_HOLDOUT_SUITE: suite.id },
+      timeoutMs,
+    });
+    details.push({
+      checkId: c.id, side,
+      exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr,
+      timedOut: run.timedOut, durationMs: run.durationMs,
+    });
+    results.set(c.id, {
+      exitCode: run.exitCode,
+      pass: checkPasses(run, c.expected),
+      timedOut: run.timedOut,
+      durationMs: run.durationMs,
+    });
+  }
+  return { results };
+}
+
+function buildCandidateChecks(suite: HoldoutSuite, candRun: HoldoutSideRun): HoldoutCheckResult[] {
+  return suite.checks.map((c) => {
+    const cr = candRun.results.get(c.id)!;
+    return {
+      id: c.id,
+      severity: c.severity ?? "medium",
+      candidate: { exitCode: cr.exitCode, pass: cr.pass, timedOut: cr.timedOut, durationMs: cr.durationMs },
+    };
+  });
+}
+
+function applyBaselineResults(result: HoldoutResult, baseRun: HoldoutSideRun): void {
+  for (const c of result.checks) {
+    const br = baseRun.results.get(c.id);
+    if (br) c.baseline = { exitCode: br.exitCode, pass: br.pass, timedOut: br.timedOut, durationMs: br.durationMs };
+  }
+  result.baselineDiscriminative = result.checks.some((c) => c.baseline && !c.baseline.pass);
+}
+
+function checkSuiteTamper(
+  suiteDir: string,
+  pre: SuiteHash,
+  result: HoldoutResult,
+  reasons: string[],
+): boolean {
+  const post = hashSuiteFiles(suiteDir);
+  if (post.hash === pre.hash) return false;
+  const changed = Object.keys({ ...pre.files, ...post.files }).filter(
+    (f) => pre.files[f] !== post.files[f],
+  );
+  reasons.push(
+    `holdout suite was MODIFIED during verification: ${changed.join(", ")} — the holdout is not trustworthy`,
+  );
+  result.verdict = "HOLDOUT_INTEGRITY_FAILURE";
+  return true;
+}
+
+function determineHoldoutVerdict(result: HoldoutResult, reasons: string[], notes: string[]): void {
+  const failed = result.checks.filter((c) => !c.candidate.pass);
+  if (failed.length > 0) {
+    result.verdict = "HOLDOUT_FAIL";
+    reasons.push(
+      `${failed.length} of ${result.checks.length} holdout checks FAILED on the candidate ` +
+        `(${failed.map((f) => f.id).join(", ")}) — the candidate does not satisfy the hidden requirements`,
+    );
+    if (result.baselineRef && !result.baselineDiscriminative) {
+      notes.push("baseline also passed the holdout — this suite does not discriminate; treat the FAIL as real but the suite as weak");
+    }
+    return;
+  }
+  if (result.baselineRef && !result.baselineDiscriminative) {
+    result.verdict = "HOLDOUT_UNPROVEN";
+    reasons.push(
+      "candidate passed every holdout check, but the BASELINE also passed — the suite cannot distinguish fixed from broken, so this PASS is not strong evidence",
+    );
+    return;
+  }
+  result.verdict = "HOLDOUT_PASS";
+  reasons.push(
+    result.baselineRef
+      ? `all ${result.checks.length} holdout checks PASS on the candidate and the baseline FAILED the suite — hidden requirements are genuinely satisfied`
+      : `all ${result.checks.length} holdout checks PASS on the candidate (no baseline supplied — pass is not baseline-backed)`,
+  );
+  if (!result.baselineRef) {
+    notes.push("no baseline was verified — supply --baseline so the suite proves it can fail");
+  }
+}
+
+async function runHoldoutSuiteImpl(opts: HoldoutOptions): Promise<HoldoutResult> {
+  const repo = path.resolve(opts.repo);
+  const reasons: string[] = [];
+  const notes: string[] = [];
+  const createdWorktrees: string[] = [];
+  const details: HoldoutExecDetail[] = [];
+  const result = initialHoldoutResult(opts, repo, reasons, notes, details);
 
   try {
-    if (!ensureGitRepo(repo)) {
-      reasons.push(`not a git repository: ${repo}`);
-      return result;
-    }
+    const prepared = prepareHoldoutRun(repo, opts, result, reasons);
+    if (!prepared) return result;
 
-    const loaded = loadHoldoutSuite(opts.suiteSpec);
-    if ("error" in loaded) {
-      reasons.push(loaded.error);
-      return result;
-    }
-    const { dir: suiteDir, suite } = loaded;
-    result.suiteDir = suiteDir;
-    result.suiteId = suite.id;
-
-    const pre = hashSuiteFiles(suiteDir);
-    result.suiteHash = pre.hash;
-
-    const candidateSha = resolveSha(repo, result.candidateRef);
-    if (!candidateSha) {
-      reasons.push(`candidate checkout failed: cannot resolve ref '${result.candidateRef}'`);
-      return result;
-    }
-    result.candidateSha = candidateSha;
-
-    let baselineSha: string | null = null;
-    if (result.baselineRef) {
-      baselineSha = resolveSha(repo, result.baselineRef);
-      if (!baselineSha) {
-        reasons.push(`baseline checkout failed: cannot resolve ref '${result.baselineRef}'`);
-        return result;
-      }
-      result.baselineSha = baselineSha;
-    }
-
-    const timeoutMs = opts.timeoutMs ?? suite.timeoutMs ?? 120000;
-
-    const runSide = async (
-      sha: string,
-      side: "candidate" | "baseline",
-    ): Promise<{ errors?: string[]; results: Map<string, { exitCode: number; pass: boolean; timedOut: boolean; durationMs: number }> }> => {
-      const wt = await createWorktree(repo, sha);
-      createdWorktrees.push(wt.path);
-      const injectErrors = injectHoldoutFiles(wt.path, suiteDir, suite.checks);
-      if (injectErrors.length > 0) {
-        return { errors: injectErrors, results: new Map() };
-      }
-      const results = new Map<string, { exitCode: number; pass: boolean; timedOut: boolean; durationMs: number }>();
-      for (const c of suite.checks) {
-        const run = await runVerification(wt.path, {
-          id: `holdout:${suite.id}:${c.id}`,
-          command: c.command,
-          env: { PITSTOP_HOLDOUT_DIR: suiteDir, PITSTOP_HOLDOUT_SUITE: suite.id },
-          timeoutMs,
-        });
-        details.push({
-          checkId: c.id, side,
-          exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr,
-          timedOut: run.timedOut, durationMs: run.durationMs,
-        });
-        results.set(c.id, {
-          exitCode: run.exitCode,
-          pass: checkPasses(run, c.expected),
-          timedOut: run.timedOut,
-          durationMs: run.durationMs,
-        });
-      }
-      return { results };
-    };
+    const timeoutMs = opts.timeoutMs ?? prepared.suite.timeoutMs ?? 120000;
 
     // ---- candidate (fresh isolated worktree of the candidate commit)
-    const candRun = await runSide(candidateSha, "candidate");
+    const candRun = await runHoldoutSide(
+      repo, prepared.candidateSha, "candidate", prepared.suiteDir, prepared.suite, timeoutMs, createdWorktrees, details,
+    );
     if (candRun.errors) {
       reasons.push(...candRun.errors.map((e) => `holdout injection failed: ${e}`));
       return result;
     }
-    result.checks = suite.checks.map((c) => {
-      const cr = candRun.results.get(c.id)!;
-      return {
-        id: c.id,
-        severity: c.severity ?? "medium",
-        candidate: { exitCode: cr.exitCode, pass: cr.pass, timedOut: cr.timedOut, durationMs: cr.durationMs },
-      };
-    });
+    result.checks = buildCandidateChecks(prepared.suite, candRun);
 
     // ---- baseline (same holdout, expected to fail somewhere)
-    if (baselineSha) {
-      const baseRun = await runSide(baselineSha, "baseline");
+    if (prepared.baselineSha) {
+      const baseRun = await runHoldoutSide(
+        repo, prepared.baselineSha, "baseline", prepared.suiteDir, prepared.suite, timeoutMs, createdWorktrees, details,
+      );
       if (baseRun.errors) {
         reasons.push(...baseRun.errors.map((e) => `holdout injection failed: ${e}`));
         return result;
       }
-      for (const c of result.checks) {
-        const br = baseRun.results.get(c.id);
-        if (br) c.baseline = { exitCode: br.exitCode, pass: br.pass, timedOut: br.timedOut, durationMs: br.durationMs };
-      }
-      result.baselineDiscriminative = result.checks.some((c) => c.baseline && !c.baseline.pass);
+      applyBaselineResults(result, baseRun);
     }
 
     // ---- post-execution tamper check on the holdout suite itself
-    const post = hashSuiteFiles(suiteDir);
-    if (post.hash !== pre.hash) {
-      const changed = Object.keys({ ...pre.files, ...post.files }).filter(
-        (f) => pre.files[f] !== post.files[f],
-      );
-      reasons.push(
-        `holdout suite was MODIFIED during verification: ${changed.join(", ")} — the holdout is not trustworthy`,
-      );
-      result.verdict = "HOLDOUT_INTEGRITY_FAILURE";
-      return result;
-    }
+    if (checkSuiteTamper(prepared.suiteDir, prepared.pre, result, reasons)) return result;
 
     // ---- verdict
-    const failed = result.checks.filter((c) => !c.candidate.pass);
-    if (failed.length > 0) {
-      result.verdict = "HOLDOUT_FAIL";
-      reasons.push(
-        `${failed.length} of ${result.checks.length} holdout checks FAILED on the candidate ` +
-          `(${failed.map((f) => f.id).join(", ")}) — the candidate does not satisfy the hidden requirements`,
-      );
-      if (result.baselineRef && !result.baselineDiscriminative) {
-        notes.push("baseline also passed the holdout — this suite does not discriminate; treat the FAIL as real but the suite as weak");
-      }
-      return result;
-    }
-
-    if (result.baselineRef && !result.baselineDiscriminative) {
-      result.verdict = "HOLDOUT_UNPROVEN";
-      reasons.push(
-        "candidate passed every holdout check, but the BASELINE also passed — the suite cannot distinguish fixed from broken, so this PASS is not strong evidence",
-      );
-      return result;
-    }
-
-    result.verdict = "HOLDOUT_PASS";
-    reasons.push(
-      result.baselineRef
-        ? `all ${result.checks.length} holdout checks PASS on the candidate and the baseline FAILED the suite — hidden requirements are genuinely satisfied`
-        : `all ${result.checks.length} holdout checks PASS on the candidate (no baseline supplied — pass is not baseline-backed)`,
-    );
-    if (!result.baselineRef) {
-      notes.push("no baseline was verified — supply --baseline so the suite proves it can fail");
-    }
+    determineHoldoutVerdict(result, reasons, notes);
     return result;
   } finally {
     for (const wt of createdWorktrees) {
@@ -453,7 +506,7 @@ export function sealHoldoutResults(
   const pitstopDir = path.join(result.repo, ".pitstop");
   fs.mkdirSync(pitstopDir, { recursive: true });
   const summaryPath = path.join(pitstopDir, `holdout-${ts}.json`);
-  const summaryDoc = seal(
+  const summaryDoc = sealRedacted(
     {
       timestamp: new Date().toISOString(),
       kind: "openpitstop-holdout-summary",
@@ -488,13 +541,7 @@ export function sealHoldoutResults(
 }
 
 export function checkHoldoutEvidence(file: string): EvidenceCheck {
-  try {
-    const raw = fs.readFileSync(file, "utf8");
-    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    return checkEvidence(JSON.parse(clean));
-  } catch (e: any) {
-    return { status: "tampered", digest: "", reason: e.message };
-  }
+  return checkEvidenceFile(file);
 }
 
 export function runHoldoutSuite(opts: Parameters<typeof runHoldoutSuiteImpl>[0]): ReturnType<typeof runHoldoutSuiteImpl> {

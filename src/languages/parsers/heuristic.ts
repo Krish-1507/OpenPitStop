@@ -27,7 +27,8 @@ export const heuristicParser: LanguageParser = {
     let content = "";
     try {
       const stat = fs.statSync(file);
-      if (stat.size > 1_000_000) {
+      const MAX_PARSED_FILE_BYTES = 1_000_000;
+      if (stat.size > MAX_PARSED_FILE_BYTES) {
         return {
           file: relative, language: language ?? "unknown", backend: "heuristic", parsed: false, structural: false,
           symbols: [], dependencies: [], routes: [], error: "file too large for heuristic scan",

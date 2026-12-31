@@ -17,6 +17,7 @@ import {
 } from "../src/bench/run.js";
 import { discoverScenarios, loadScenario, type BenchKind, type Scenario } from "../src/bench/scenario.js";
 import { renderBenchMarkdown, renderBenchReport } from "../src/bench/report.js";
+import { putFile as put } from "./helpers/initRepo.js";
 
 const BENCH = path.resolve("bench");
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -27,11 +28,6 @@ function plain(value: string): string {
 
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-bench-"));
-}
-
-function put(file: string, body: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, body, "utf8");
 }
 
 function scenarioDir(root: string, id: string, manifest: Record<string, unknown>, files?: Record<string, string>): string {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { commandExists, detectLanguage, dirSize, safeExecAsync } from "./util.js";
 import { discoverBuildSystems, genericBuildCommand } from "../projectShape.js";
+import { LONG_COMMAND_TIMEOUT_MS } from "../timeouts.js";
 import type { PerfResult } from "./types.js";
 
 const WEB_ASSET = /\.(?:js|mjs|cjs|css)$/i;
@@ -157,7 +158,7 @@ async function jsPerf(repo: string): Promise<PerfResult> {
   }
 
   const start = performance.now();
-  const build = await safeExecAsync("npm", ["run", "build"], repo, 240000);
+  const build = await safeExecAsync("npm", ["run", "build"], repo, LONG_COMMAND_TIMEOUT_MS);
   if (build.code !== 0) {
     return {
       status: "skipped",

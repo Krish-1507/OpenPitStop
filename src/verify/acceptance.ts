@@ -4,8 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { execa } from "execa";
-import { seal, checkEvidence, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
-import { safeExec } from "../analyzers/util.js";
+import { sealRedacted, checkEvidence, checkEvidenceFile, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
 import { ensureGitRepo, resolveSha, createWorktree, removeWorktree, runVerification } from "./baseline.js";
 
 /**
@@ -116,6 +115,54 @@ function resolveContractPath(spec: string): string | null {
   return null;
 }
 
+function contractHeaderError(c: any): string | null {
+  if (!c || typeof c.id !== "string" || !c.id.trim()) return "invalid contract: missing id";
+  if (!Array.isArray(c.requirements) || c.requirements.length === 0) {
+    return "invalid contract: requirements must be a non-empty array";
+  }
+  return null;
+}
+
+function validateCriterion(rId: string, cr: any, types: Set<string>): string | null {
+  if (!cr || typeof cr.id !== "string" || !cr.id.trim()) return `invalid contract: criterion in "${rId}" needs an id`;
+  if (!types.has(cr.type)) {
+    return `invalid contract: criterion "${cr.id}" has unknown type "${cr.type}" (supported: command, http, fileExists, fileContains)`;
+  }
+  if (cr.type === "command" && !cr.command) {
+    return `invalid contract: command criterion "${cr.id}" is missing command`;
+  }
+  if (cr.type === "http" && !cr.url) {
+    return `invalid contract: http criterion "${cr.id}" is missing url`;
+  }
+  if (cr.type === "fileContains" && typeof cr.contains !== "string") {
+    return `invalid contract: fileContains criterion "${cr.id}" is missing contains`;
+  }
+  return null;
+}
+
+function validateRequirement(r: any, types: Set<string>): string | null {
+  if (!r || typeof r.id !== "string" || !r.id.trim()) return "invalid contract: every requirement needs an id";
+  if (!Array.isArray(r.criteria) || r.criteria.length === 0) {
+    return `invalid contract: requirement "${r.id}" has no criteria`;
+  }
+  for (const cr of r.criteria) {
+    const error = validateCriterion(r.id, cr, types);
+    if (error) return error;
+  }
+  return null;
+}
+
+function validateContractShape(c: any): string | null {
+  const headerError = contractHeaderError(c);
+  if (headerError) return headerError;
+  const types = new Set(["command", "http", "fileExists", "fileContains"]);
+  for (const r of c.requirements) {
+    const error = validateRequirement(r, types);
+    if (error) return error;
+  }
+  return null;
+}
+
 function loadContract(p: string): AcceptanceContract | { error: string } {
   let raw: string;
   try {
@@ -129,32 +176,8 @@ function loadContract(p: string): AcceptanceContract | { error: string } {
   } catch (e: any) {
     return { error: `acceptance contract is not valid JSON: ${e.message}` };
   }
-  if (!c || typeof c.id !== "string" || !c.id.trim()) return { error: "invalid contract: missing id" };
-  if (!Array.isArray(c.requirements) || c.requirements.length === 0) {
-    return { error: "invalid contract: requirements must be a non-empty array" };
-  }
-  const types = new Set(["command", "http", "fileExists", "fileContains"]);
-  for (const r of c.requirements) {
-    if (!r || typeof r.id !== "string" || !r.id.trim()) return { error: "invalid contract: every requirement needs an id" };
-    if (!Array.isArray(r.criteria) || r.criteria.length === 0) {
-      return { error: `invalid contract: requirement "${r.id}" has no criteria` };
-    }
-    for (const cr of r.criteria) {
-      if (!cr || typeof cr.id !== "string" || !cr.id.trim()) return { error: `invalid contract: criterion in "${r.id}" needs an id` };
-      if (!types.has((cr as any).type)) {
-        return { error: `invalid contract: criterion "${cr.id}" has unknown type "${(cr as any).type}" (supported: command, http, fileExists, fileContains)` };
-      }
-      if ((cr as any).type === "command" && !(cr as any).command) {
-        return { error: `invalid contract: command criterion "${cr.id}" is missing command` };
-      }
-      if ((cr as any).type === "http" && !(cr as any).url) {
-        return { error: `invalid contract: http criterion "${cr.id}" is missing url` };
-      }
-      if ((cr as any).type === "fileContains" && typeof (cr as any).contains !== "string") {
-        return { error: `invalid contract: fileContains criterion "${cr.id}" is missing contains` };
-      }
-    }
-  }
+  const invalid = validateContractShape(c);
+  if (invalid) return { error: invalid };
   return c;
 }
 
@@ -185,12 +208,12 @@ function contractAuthorization(
   if (!pin || !pin.contractHash) {
     // first authorization — pin silently, but say so in the notes
     fs.mkdirSync(pitstop, { recursive: true });
-    fs.writeFileSync(pinPath, JSON.stringify(seal({ contractPath, contractHash, authorizedAt: new Date().toISOString() }, `acceptance contract pin ${repo}`), null, 2));
+    fs.writeFileSync(pinPath, JSON.stringify(sealRedacted({ contractPath, contractHash, authorizedAt: new Date().toISOString() }, `acceptance contract pin ${repo}`), null, 2));
     return { status: "first-pin" };
   }
   if (pin.contractHash !== contractHash) {
     if (authorize) {
-      fs.writeFileSync(pinPath, JSON.stringify(seal({ contractPath, contractHash, authorizedAt: new Date().toISOString(), reauthorized: true }, `acceptance contract pin ${repo}`), null, 2));
+      fs.writeFileSync(pinPath, JSON.stringify(sealRedacted({ contractPath, contractHash, authorizedAt: new Date().toISOString(), reauthorized: true }, `acceptance contract pin ${repo}`), null, 2));
       return { status: "reauthorized" };
     }
     return {
@@ -271,77 +294,104 @@ async function killTree(child: any, _worktree: string): Promise<void> {
   }
 }
 
-async function runCriterion(
-  criterion: AcceptanceCriterion,
+type CriterionBase = Pick<CriterionEvidence, "requirementId" | "criterionId" | "type" | "durationMs" | "timestamp">;
+type CommandCriterion = Extract<AcceptanceCriterion, { type: "command" }>;
+type HttpCriterion = Extract<AcceptanceCriterion, { type: "http" }>;
+type FileCriterion = Extract<AcceptanceCriterion, { type: "fileExists" | "fileContains" }>;
+
+function commandExpectedText(criterion: CommandCriterion): string {
+  const expected = criterion.expected;
+  return `exit ${expected?.exitCode ?? 0}` +
+    (expected?.stdoutContains ? ` + stdout~"${expected.stdoutContains}"` : "") +
+    (expected?.stderrContains ? ` + stderr~"${expected.stderrContains}"` : "");
+}
+
+function commandPassed(criterion: CommandCriterion, run: { exitCode: number; stdout: string; stderr: string }): boolean {
+  const expected = criterion.expected;
+  if (run.exitCode !== (expected?.exitCode ?? 0)) return false;
+  if (expected?.stdoutContains && !run.stdout.includes(expected.stdoutContains)) return false;
+  if (expected?.stderrContains && !run.stderr.includes(expected.stderrContains)) return false;
+  return true;
+}
+
+async function runCommandCriterion(
+  criterion: CommandCriterion,
+  base: CriterionBase,
   root: string,
   timeoutMs: number,
 ): Promise<CriterionEvidence> {
-  const timestamp = new Date().toISOString();
-  const base = {
-    requirementId: "",
-    criterionId: criterion.id,
-    type: criterion.type,
-    durationMs: 0,
-    timestamp,
+  const run = await runVerification(root, { id: criterion.id, command: criterion.command, timeoutMs });
+  const expected = commandExpectedText(criterion);
+  if (run.timedOut || run.exitCode < 0) {
+    return { ...base, expected, observed: run.timedOut ? "timed out" : `could not execute (exit ${run.exitCode})`, pass: null, durationMs: run.durationMs, detail: { exitCode: run.exitCode, stderr: run.stderr.slice(0, 400) } };
+  }
+  const pass = commandPassed(criterion, run);
+  return {
+    ...base, expected,
+    observed: `exit ${run.exitCode}${run.stdout ? `, stdout "${run.stdout.slice(0, 200).replace(/\n/g, " ")}"` : ""}`,
+    pass, durationMs: run.durationMs,
+    detail: { exitCode: run.exitCode, stdout: run.stdout.slice(0, 800), stderr: run.stderr.slice(0, 400) },
   };
-  if (criterion.type === "command") {
-    const run = await runVerification(root, { id: criterion.id, command: criterion.command, timeoutMs });
-    const expected = `exit ${criterion.expected?.exitCode ?? 0}` +
-      (criterion.expected?.stdoutContains ? ` + stdout~"${criterion.expected.stdoutContains}"` : "") +
-      (criterion.expected?.stderrContains ? ` + stderr~"${criterion.expected.stderrContains}"` : "");
-    if (run.timedOut || run.exitCode < 0) {
-      return { ...base, expected, observed: run.timedOut ? "timed out" : `could not execute (exit ${run.exitCode})`, pass: null, durationMs: run.durationMs, detail: { exitCode: run.exitCode, stderr: run.stderr.slice(0, 400) } };
-    }
-    let pass = run.exitCode === (criterion.expected?.exitCode ?? 0);
-    if (criterion.expected?.stdoutContains) pass = pass && run.stdout.includes(criterion.expected.stdoutContains);
-    if (criterion.expected?.stderrContains) pass = pass && run.stderr.includes(criterion.expected.stderrContains);
+}
+
+function httpExpectedText(criterion: HttpCriterion): string {
+  return `${criterion.method ?? "GET"} ${criterion.url} → ${criterion.expectStatus ?? 200}` +
+    (criterion.expectBodyContains ? ` + body~"${criterion.expectBodyContains}"` : "");
+}
+
+async function runHttpCriterion(
+  criterion: HttpCriterion,
+  base: CriterionBase,
+  timeoutMs: number,
+): Promise<CriterionEvidence> {
+  const started = Date.now();
+  const expected = httpExpectedText(criterion);
+  try {
+    const res = await fetch(criterion.url, {
+      method: criterion.method ?? "GET",
+      headers: criterion.headers,
+      body: criterion.body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    let pass = res.status === (criterion.expectStatus ?? 200);
+    if (criterion.expectBodyContains) pass = pass && text.includes(criterion.expectBodyContains);
     return {
       ...base, expected,
-      observed: `exit ${run.exitCode}${run.stdout ? `, stdout "${run.stdout.slice(0, 200).replace(/\n/g, " ")}"` : ""}`,
-      pass, durationMs: run.durationMs,
-      detail: { exitCode: run.exitCode, stdout: run.stdout.slice(0, 800), stderr: run.stderr.slice(0, 400) },
+      observed: `status ${res.status}${text ? `, body "${text.slice(0, 200).replace(/\n/g, " ")}"` : ""}`,
+      pass, durationMs: Date.now() - started,
+      detail: { status: res.status, body: text.slice(0, 800) },
     };
-  }
-  if (criterion.type === "http") {
-    const started = Date.now();
-    const expected = `${criterion.method ?? "GET"} ${criterion.url} → ${criterion.expectStatus ?? 200}` +
-      (criterion.expectBodyContains ? ` + body~"${criterion.expectBodyContains}"` : "");
-    try {
-      const res = await fetch(criterion.url, {
-        method: criterion.method ?? "GET",
-        headers: criterion.headers,
-        body: criterion.body,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      const text = await res.text();
-      let pass = res.status === (criterion.expectStatus ?? 200);
-      if (criterion.expectBodyContains) pass = pass && text.includes(criterion.expectBodyContains);
-      return {
-        ...base, expected,
-        observed: `status ${res.status}${text ? `, body "${text.slice(0, 200).replace(/\n/g, " ")}"` : ""}`,
-        pass, durationMs: Date.now() - started,
-        detail: { status: res.status, body: text.slice(0, 800) },
-      };
-    } catch (e: any) {
-      return {
-        ...base, expected,
-        observed: `request failed: ${e?.cause?.code ?? e?.message ?? String(e)}`,
-        pass: null, durationMs: Date.now() - started,
-      };
-    }
-  }
-  // fileExists / fileContains
-  const abs = path.join(root, criterion.path);
-  const exists = fs.existsSync(abs);
-  if (criterion.type === "fileExists") {
+  } catch (e: any) {
     return {
-      ...base,
-      expected: `${criterion.path} exists`,
-      observed: exists ? `${criterion.path} exists (${fs.statSync(abs).size} bytes)` : `${criterion.path} is missing`,
-      pass: exists, durationMs: 0,
-      detail: exists ? { sha256: sha256(fs.readFileSync(abs, "utf8")), size: fs.statSync(abs).size } : {},
+      ...base, expected,
+      observed: `request failed: ${e?.cause?.code ?? e?.message ?? String(e)}`,
+      pass: null, durationMs: Date.now() - started,
     };
   }
+}
+
+function fileExistsEvidence(
+  criterion: Extract<FileCriterion, { type: "fileExists" }>,
+  base: CriterionBase,
+  abs: string,
+  exists: boolean,
+): CriterionEvidence {
+  return {
+    ...base,
+    expected: `${criterion.path} exists`,
+    observed: exists ? `${criterion.path} exists (${fs.statSync(abs).size} bytes)` : `${criterion.path} is missing`,
+    pass: exists, durationMs: 0,
+    detail: exists ? { sha256: sha256(fs.readFileSync(abs, "utf8")), size: fs.statSync(abs).size } : {},
+  };
+}
+
+function fileContainsEvidence(
+  criterion: Extract<FileCriterion, { type: "fileContains" }>,
+  base: CriterionBase,
+  abs: string,
+  exists: boolean,
+): CriterionEvidence {
   const content = exists ? fs.readFileSync(abs, "utf8") : null;
   const pass = content != null && content.includes(criterion.contains);
   return {
@@ -353,21 +403,48 @@ async function runCriterion(
   };
 }
 
-async function verifyAcceptanceImpl(opts: {
+async function runCriterion(
+  criterion: AcceptanceCriterion,
+  root: string,
+  timeoutMs: number,
+): Promise<CriterionEvidence> {
+  const timestamp = new Date().toISOString();
+  const base: CriterionBase = {
+    requirementId: "",
+    criterionId: criterion.id,
+    type: criterion.type,
+    durationMs: 0,
+    timestamp,
+  };
+  if (criterion.type === "command") return runCommandCriterion(criterion, base, root, timeoutMs);
+  if (criterion.type === "http") return runHttpCriterion(criterion, base, timeoutMs);
+  const abs = path.join(root, criterion.path);
+  const exists = fs.existsSync(abs);
+  if (criterion.type === "fileExists") return fileExistsEvidence(criterion, base, abs, exists);
+  return fileContainsEvidence(criterion, base, abs, exists);
+}
+
+type AcceptanceOptions = {
   repo: string;
   contractSpec: string;
   candidateRef?: string;
   baselineRef?: string;
   authorize?: boolean;
   timeoutMs?: number;
-}): Promise<AcceptanceResult> {
-  const repo = path.resolve(opts.repo);
-  const reasons: string[] = [];
-  const notes: string[] = [];
-  const createdWorktrees: string[] = [];
-  let appProc: any = null;
+};
 
-  const result: AcceptanceResult = {
+interface AcceptanceRunState {
+  appProc: any;
+  createdWorktrees: string[];
+}
+
+function initialAcceptanceResult(
+  repo: string,
+  opts: AcceptanceOptions,
+  reasons: string[],
+  notes: string[],
+): AcceptanceResult {
+  return {
     repo,
     contractId: opts.contractSpec,
     contractPath: "",
@@ -385,144 +462,206 @@ async function verifyAcceptanceImpl(opts: {
     discriminative: 0,
     totalCriteria: 0,
   };
+}
+
+function prepareAcceptanceContract(
+  repo: string,
+  opts: AcceptanceOptions,
+  result: AcceptanceResult,
+  reasons: string[],
+  notes: string[],
+): AcceptanceContract | null {
+  if (!ensureGitRepo(repo)) {
+    reasons.push(`not a git repository: ${repo}`);
+    return null;
+  }
+  const contractPath = resolveContractPath(opts.contractSpec);
+  if (!contractPath) {
+    reasons.push(
+      `acceptance contract not found: "${opts.contractSpec}" — give a path to acceptance.json (or a dir containing it) or an id under PITSTOP_ACCEPTANCE_HOME`,
+    );
+    return null;
+  }
+  result.contractPath = contractPath;
+  const contractHash = sha256(fs.readFileSync(contractPath, "utf8"));
+  result.contractHash = contractHash;
+  result.contractExternal = !insideRepo(repo, contractPath);
+  const contract = loadContract(contractPath);
+  if ("error" in contract) {
+    reasons.push(contract.error);
+    return null;
+  }
+  result.contractId = contract.id;
+  const auth = contractAuthorization(repo, contractPath, contractHash, opts.authorize === true);
+  if (auth.status === "TAMPERED") {
+    reasons.push(auth.reason!);
+    result.verdict = "INTEGRITY_FAILURE";
+    return null;
+  }
+  if (auth.status === "first-pin") notes.push("in-repo contract pinned for the first time — future changes require --authorize");
+  if (auth.status === "reauthorized") notes.push("contract re-authorized explicitly (--authorize) — new version pinned");
+  return contract;
+}
+
+function resolveAcceptanceRefs(
+  repo: string,
+  result: AcceptanceResult,
+  reasons: string[],
+): { candidateSha: string; baselineSha: string | null } | null {
+  const candidateSha = resolveSha(repo, result.candidateRef);
+  if (!candidateSha) {
+    reasons.push(`candidate checkout failed: cannot resolve ref '${result.candidateRef}'`);
+    return null;
+  }
+  result.candidateSha = candidateSha;
+  let baselineSha: string | null = null;
+  if (result.baselineRef) {
+    baselineSha = resolveSha(repo, result.baselineRef);
+    if (!baselineSha) {
+      reasons.push(`baseline checkout failed: cannot resolve ref '${result.baselineRef}'`);
+      return null;
+    }
+    result.baselineSha = baselineSha;
+  }
+  return { candidateSha, baselineSha };
+}
+
+async function acceptanceCriterionEvidence(
+  requirementId: string,
+  criterion: AcceptanceCriterion,
+  root: string,
+  timeoutMs: number,
+  appError: string | null,
+): Promise<CriterionEvidence> {
+  if (appError && criterion.type === "http") {
+    return {
+      requirementId,
+      criterionId: criterion.id,
+      type: criterion.type,
+      expected: `${criterion.method ?? "GET"} ${criterion.url}`,
+      observed: appError,
+      pass: null,
+      durationMs: 0,
+      timestamp: new Date().toISOString(),
+    };
+  }
+  const ev = await runCriterion(criterion, root, timeoutMs);
+  ev.requirementId = requirementId;
+  return ev;
+}
+
+async function runAcceptanceSide(
+  repo: string,
+  sha: string,
+  contract: AcceptanceContract,
+  timeoutMs: number,
+  needsApp: boolean,
+  state: AcceptanceRunState,
+): Promise<CriterionEvidence[]> {
+  const wt = await createWorktree(repo, sha);
+  state.createdWorktrees.push(wt.path);
+  let appError: string | null = null;
+  if (needsApp && contract.start) {
+    const boot = await bootApp(wt.path, contract.start, timeoutMs);
+    if (boot.error) appError = boot.error;
+    else state.appProc = boot.proc;
+  } else if (needsApp && !contract.start) {
+    appError = "contract has http criteria but no start command — the app cannot be booted for verification";
+  }
+  const out: CriterionEvidence[] = [];
+  for (const req of contract.requirements) {
+    for (const c of req.criteria) {
+      out.push(await acceptanceCriterionEvidence(req.id, c, wt.path, timeoutMs, appError));
+    }
+  }
+  if (state.appProc) {
+    await killTree(state.appProc, wt.path);
+    state.appProc = null;
+  }
+  return out;
+}
+
+function applyAcceptanceBaseline(result: AcceptanceResult, baselineEv: CriterionEvidence[]): void {
+  for (const ev of result.evidence) {
+    const b = baselineEv.find((x) => x.requirementId === ev.requirementId && x.criterionId === ev.criterionId);
+    if (b) ev.baselinePass = b.pass;
+  }
+  result.discriminative = result.evidence.filter((e) => e.baselinePass === false).length;
+}
+
+function rollupAcceptanceRequirements(
+  contract: AcceptanceContract,
+  evidence: CriterionEvidence[],
+): AcceptanceResult["requirements"] {
+  return contract.requirements.map((r) => {
+    const evs = evidence.filter((e) => e.requirementId === r.id);
+    const satisfied = evs.every((e) => e.pass === true) ? true : evs.some((e) => e.pass === false) ? false : null;
+    return { id: r.id, description: r.description, satisfied };
+  });
+}
+
+function applyAcceptanceVerdict(result: AcceptanceResult, reasons: string[], notes: string[]): void {
+  const failed = result.evidence.filter((e) => e.pass === false);
+  const unproven = result.evidence.filter((e) => e.pass === null);
+  if (failed.length > 0) {
+    result.verdict = "NOT_SATISFIED";
+    reasons.push(
+      `${failed.length} of ${result.totalCriteria} acceptance criteria FAILED (${failed.map((f) => `${f.requirementId}/${f.criterionId}`).join(", ")}) — the requirement is not satisfied`,
+    );
+    return;
+  }
+  if (unproven.length > 0) {
+    result.verdict = "UNPROVEN";
+    reasons.push(
+      `${unproven.length} of ${result.totalCriteria} acceptance criteria could not be verified (${unproven.map((f) => `${f.requirementId}/${f.criterionId}`).join(", ")}) — no verdict is possible without observable evidence`,
+    );
+    return;
+  }
+  if (result.baselineRef && result.discriminative === 0) {
+    result.verdict = "UNPROVEN";
+    reasons.push(
+      "every acceptance criterion already passed on the BASELINE — the contract does not discriminate this change, so the pass is not evidence of the agent's work",
+    );
+    return;
+  }
+  result.verdict = "SATISFIED";
+  reasons.push(
+    result.baselineRef
+      ? `all ${result.totalCriteria} acceptance criteria pass on the candidate and ${result.discriminative} discriminate against the baseline — the requirements are observably satisfied`
+      : `all ${result.totalCriteria} acceptance criteria pass on the candidate (no baseline supplied — pass is not baseline-backed)`,
+  );
+  if (!result.baselineRef) notes.push("supply --baseline so the contract proves it can discriminate");
+}
+
+async function verifyAcceptanceImpl(opts: AcceptanceOptions): Promise<AcceptanceResult> {
+  const repo = path.resolve(opts.repo);
+  const reasons: string[] = [];
+  const notes: string[] = [];
+  const state: AcceptanceRunState = { appProc: null, createdWorktrees: [] };
+  const result = initialAcceptanceResult(repo, opts, reasons, notes);
 
   try {
-    if (!ensureGitRepo(repo)) {
-      reasons.push(`not a git repository: ${repo}`);
-      return result;
-    }
-    const contractPath = resolveContractPath(opts.contractSpec);
-    if (!contractPath) {
-      reasons.push(
-        `acceptance contract not found: "${opts.contractSpec}" — give a path to acceptance.json (or a dir containing it) or an id under PITSTOP_ACCEPTANCE_HOME`,
-      );
-      return result;
-    }
-    result.contractPath = contractPath;
-    const contractHash = sha256(fs.readFileSync(contractPath, "utf8"));
-    result.contractHash = contractHash;
-    result.contractExternal = !insideRepo(repo, contractPath);
-
-    const contract = loadContract(contractPath);
-    if ("error" in contract) {
-      reasons.push(contract.error);
-      return result;
-    }
-    result.contractId = contract.id;
-
-    // source-of-truth protection
-    const auth = contractAuthorization(repo, contractPath, contractHash, opts.authorize === true);
-    if (auth.status === "TAMPERED") {
-      reasons.push(auth.reason!);
-      result.verdict = "INTEGRITY_FAILURE";
-      return result;
-    }
-    if (auth.status === "first-pin") notes.push("in-repo contract pinned for the first time — future changes require --authorize");
-    if (auth.status === "reauthorized") notes.push("contract re-authorized explicitly (--authorize) — new version pinned");
-
-    const candidateSha = resolveSha(repo, result.candidateRef);
-    if (!candidateSha) {
-      reasons.push(`candidate checkout failed: cannot resolve ref '${result.candidateRef}'`);
-      return result;
-    }
-    result.candidateSha = candidateSha;
-    let baselineSha: string | null = null;
-    if (result.baselineRef) {
-      baselineSha = resolveSha(repo, result.baselineRef);
-      if (!baselineSha) {
-        reasons.push(`baseline checkout failed: cannot resolve ref '${result.baselineRef}'`);
-        return result;
-      }
-      result.baselineSha = baselineSha;
-    }
-
+    const contract = prepareAcceptanceContract(repo, opts, result, reasons, notes);
+    if (!contract) return result;
+    const refs = resolveAcceptanceRefs(repo, result, reasons);
+    if (!refs) return result;
     const timeoutMs = opts.timeoutMs ?? contract.timeoutMs ?? 60000;
     const needsApp = contract.requirements.some((r) => r.criteria.some((c) => c.type === "http"));
 
-    const runAllCriteria = async (sha: string, side: "candidate" | "baseline"): Promise<CriterionEvidence[]> => {
-      const wt = await createWorktree(repo, sha);
-      createdWorktrees.push(wt.path);
-      let appError: string | null = null;
-      if (needsApp && contract.start) {
-        const boot = await bootApp(wt.path, contract.start, timeoutMs);
-        if (boot.error) appError = boot.error;
-        else appProc = boot.proc;
-      } else if (needsApp && !contract.start) {
-        appError = "contract has http criteria but no start command — the app cannot be booted for verification";
-      }
-      const out: CriterionEvidence[] = [];
-      for (const req of contract.requirements) {
-        for (const c of req.criteria) {
-          const ev: CriterionEvidence = appError && c.type === "http"
-            ? { requirementId: req.id, criterionId: c.id, type: c.type, expected: `${c.method ?? "GET"} ${c.url}`, observed: appError, pass: null, durationMs: 0, timestamp: new Date().toISOString() }
-            : await runCriterion(c, wt.path, timeoutMs);
-          ev.requirementId = req.id;
-          if (appError && c.type === "http") {
-            ev.pass = null;
-            ev.observed = appError;
-          }
-          out.push(ev);
-        }
-      }
-      if (appProc) {
-        await killTree(appProc, wt.path);
-        appProc = null;
-      }
-      return out;
-    };
-
-    // ---- candidate
-    result.evidence = await runAllCriteria(candidateSha, "candidate");
+    result.evidence = await runAcceptanceSide(repo, refs.candidateSha, contract, timeoutMs, needsApp, state);
     result.totalCriteria = result.evidence.length;
 
-    // ---- baseline (discrimination check)
-    if (baselineSha) {
-      const baselineEv = await runAllCriteria(baselineSha, "baseline");
-      for (const ev of result.evidence) {
-        const b = baselineEv.find((x) => x.requirementId === ev.requirementId && x.criterionId === ev.criterionId);
-        if (b) ev.baselinePass = b.pass;
-      }
-      result.discriminative = result.evidence.filter((e) => e.baselinePass === false).length;
+    if (refs.baselineSha) {
+      const baselineEv = await runAcceptanceSide(repo, refs.baselineSha, contract, timeoutMs, needsApp, state);
+      applyAcceptanceBaseline(result, baselineEv);
     }
 
-    // ---- requirement rollup
-    result.requirements = contract.requirements.map((r) => {
-      const evs = result.evidence.filter((e) => e.requirementId === r.id);
-      const satisfied = evs.every((e) => e.pass === true) ? true : evs.some((e) => e.pass === false) ? false : null;
-      return { id: r.id, description: r.description, satisfied };
-    });
-
-    // ---- verdict
-    const failed = result.evidence.filter((e) => e.pass === false);
-    const unproven = result.evidence.filter((e) => e.pass === null);
-    if (failed.length > 0) {
-      result.verdict = "NOT_SATISFIED";
-      reasons.push(
-        `${failed.length} of ${result.totalCriteria} acceptance criteria FAILED (${failed.map((f) => `${f.requirementId}/${f.criterionId}`).join(", ")}) — the requirement is not satisfied`,
-      );
-    } else if (unproven.length > 0) {
-      result.verdict = "UNPROVEN";
-      reasons.push(
-        `${unproven.length} of ${result.totalCriteria} acceptance criteria could not be verified (${unproven.map((f) => `${f.requirementId}/${f.criterionId}`).join(", ")}) — no verdict is possible without observable evidence`,
-      );
-    } else if (result.baselineRef && result.discriminative === 0) {
-      result.verdict = "UNPROVEN";
-      reasons.push(
-        "every acceptance criterion already passed on the BASELINE — the contract does not discriminate this change, so the pass is not evidence of the agent's work",
-      );
-    } else {
-      result.verdict = "SATISFIED";
-      reasons.push(
-        result.baselineRef
-          ? `all ${result.totalCriteria} acceptance criteria pass on the candidate and ${result.discriminative} discriminate against the baseline — the requirements are observably satisfied`
-          : `all ${result.totalCriteria} acceptance criteria pass on the candidate (no baseline supplied — pass is not baseline-backed)`,
-      );
-      if (!result.baselineRef) notes.push("supply --baseline so the contract proves it can discriminate");
-    }
+    result.requirements = rollupAcceptanceRequirements(contract, result.evidence);
+    applyAcceptanceVerdict(result, reasons, notes);
     return result;
   } finally {
-    if (appProc) await killTree(appProc, repo);
-    for (const wt of createdWorktrees) {
+    if (state.appProc) await killTree(state.appProc, repo);
+    for (const wt of state.createdWorktrees) {
       await removeWorktree(repo, wt);
     }
   }
@@ -552,19 +691,13 @@ export function sealAcceptanceResult(result: AcceptanceResult): AcceptanceResult
     discriminative: result.discriminative,
     totalCriteria: result.totalCriteria,
   };
-  const sealed = seal(doc, `acceptance verification for ${result.contractId}`);
+  const sealed = sealRedacted(doc, `acceptance verification for ${result.contractId}`);
   fs.writeFileSync(sealedPath, JSON.stringify(sealed, null, 2));
   return { ...result, sealedPath, sealed: (sealed as any).evidence };
 }
 
 export function checkAcceptanceEvidence(file: string): EvidenceCheck {
-  try {
-    const raw = fs.readFileSync(file, "utf8");
-    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    return checkEvidence(JSON.parse(clean));
-  } catch (e: any) {
-    return { status: "tampered", digest: "", reason: e.message };
-  }
+  return checkEvidenceFile(file);
 }
 
 export function acceptancePinPath(repo: string): string {

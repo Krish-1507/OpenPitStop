@@ -21,9 +21,7 @@ import { stampFindings } from "../repro/ids.js";
 import { correlate } from "../graph/correlate.js";
 import { computeScore } from "../report/score.js";
 import { applySuppressions } from "../findings/suppressions.js";
-import { runVerify } from "../commands/verify.js";
-import { gateOutcome } from "../commands/gate.js";
-import { evaluateGate } from "../verify/gateMatrix.js";
+import { decideGate } from "../commands/gate.js";
 import { runBench } from "../bench/run.js";
 import { repro } from "../repro/index.js";
 import type { McpTool } from "./protocol.js";
@@ -119,33 +117,7 @@ async function gateTool(args: Record<string, unknown>, fallbackRepo: string) {
   const strict = args.strict !== false;
   const requireLayers = typeof args.require === "string" ? args.require.split(",").map((s) => s.trim()).filter(Boolean) : [];
 
-  const outcome = await runVerify(repo);
-  const gateResult = gateOutcome(outcome, threshold);
-  const decision = evaluateGate(
-    repo,
-    {
-      candidateBinding: outcome.candidateBinding,
-      missingBaseline: outcome.missingBaseline,
-      blocked: outcome.blocked,
-      integrityVerdict: outcome.missingBaseline ? "CLEAN" : outcome.integrity.verdict,
-      evidenceStatus: outcome.evidence?.status ?? "missing",
-      evidenceSignatureStatus: outcome.evidence?.signatureStatus,
-      evidenceSignatureReason: outcome.evidence?.reason,
-      risk: outcome.missingBaseline ? "Low" : outcome.risk,
-      currentScore: outcome.missingBaseline ? 0 : outcome.currentScore.score,
-      currentGrade: outcome.missingBaseline ? "F" : outcome.currentScore.grade,
-      testsPassed: outcome.current.tests.passed,
-      testsFailed: outcome.current.tests.failed,
-      stale: outcome.stale,
-      staleNote: outcome.staleNote,
-    },
-    { threshold, require: requireLayers, strict },
-  );
-  for (const reason of gateResult.reasons) {
-    if (reason.startsWith("⚠") && !decision.reasons.some((existing) => existing.includes(reason.slice(1).trim().slice(0, 40)))) {
-      decision.reasons.push(reason);
-    }
-  }
+  const { decision } = await decideGate(repo, threshold, { require: requireLayers, strict });
   return {
     repo,
     verdict: decision.verdict,

@@ -2,10 +2,10 @@ import { Command } from "commander";
 import chalk from "chalk";
 import boxen from "boxen";
 import path from "node:path";
-import fs from "node:fs";
 import { baselineAwareVerify, checkBaselineEvidence } from "../verify/baseline.js";
 import type { VerificationDef } from "../verify/baseline.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 export const baselineVerify = new Command("baseline-verify")
   .description(
@@ -54,7 +54,7 @@ export const baselineVerify = new Command("baseline-verify")
     if (opts.json) {
       console.log(
         JSON.stringify(
-          {
+          redactDeep({
             repo,
             verification,
             baseline: result.baseline
@@ -75,7 +75,7 @@ export const baselineVerify = new Command("baseline-verify")
             verdict: result.verdict,
             reasons: result.reasons,
             sealedPath: result.sealedPath,
-          },
+          }),
           null,
           2,
         ),
@@ -119,19 +119,19 @@ export const baselineVerify = new Command("baseline-verify")
               : "red";
 
       console.log(
-        boxen(baselineBox, { title: " BASELINE ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.baseline?.exitCode !== 0 ? "yellow" : "red" }),
+        redactText(boxen(baselineBox, { title: " BASELINE ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.baseline?.exitCode !== 0 ? "yellow" : "red" })),
       );
       console.log(
-        boxen(candidateBox, { title: " CANDIDATE ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.candidate?.exitCode === 0 ? "green" : "red" }),
+        redactText(boxen(candidateBox, { title: " CANDIDATE ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.candidate?.exitCode === 0 ? "green" : "red" })),
       );
       console.log(
-        boxen(comparisonBox, { title: " COMPARISON ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.integrity.verificationIdentityUnchanged ? "green" : "red" }),
+        redactText(boxen(comparisonBox, { title: " COMPARISON ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.integrity.verificationIdentityUnchanged ? "green" : "red" })),
       );
       console.log(
-        boxen(
+        redactText(boxen(
           `${chalk.bold(result.verdict)}${result.reasons.length ? "\n\n" + result.reasons.map((r) => `· ${r}`).join("\n") : ""}`,
           { title: " VERDICT ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: verdictColor as any },
-        ),
+        )),
       );
 
       if (result.sealedPath) {

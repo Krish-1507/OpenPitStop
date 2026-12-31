@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { runBench, strictFailures } from "../bench/run.js";
 import { renderBenchMarkdown, renderBenchReport } from "../bench/report.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 function percent(value: number | null): string {
   return value === null ? "n/a" : `${Math.round(value * 1000) / 10}%`;
@@ -37,25 +38,25 @@ export const bench = new Command("bench")
     }
 
     if (opts.json) {
-      console.log(JSON.stringify(report, null, 2));
+      console.log(JSON.stringify(redactDeep(report), null, 2));
     } else if (opts.markdown) {
       console.log("# Detection benchmark\n");
-      console.log(renderBenchMarkdown(report));
+      console.log(redactText(renderBenchMarkdown(report)));
     } else {
-      console.log(renderBenchReport(report));
+      console.log(redactText(renderBenchReport(report)));
       const summary = report.summary;
       const failures = strictFailures(report);
       const color = failures.length ? "yellow" : "green";
       console.log(
         "\n" +
-          boxen(
+          redactText(boxen(
             `${chalk.bold(`${summary.detectedFindings}/${summary.expectedFindings}`)} expected findings detected · ` +
               `precision ${chalk.bold(percent(summary.precision))} · recall ${chalk.bold(percent(summary.recall))}\n` +
               `${summary.pairs.filter((pair) => pair.status === "discriminating").length}/${summary.pairs.length} pair(s) discriminating · ` +
               `${summary.falsePasses} false pass(es) · ${summary.skipped.length} skipped\n\n` +
               chalk.dim("this measures the fixtures in the benchmark directory, not the world — read the limits"),
             { title: " BENCHMARK ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: color as any },
-          ),
+          )),
       );
       if (failures.length) {
         console.log(chalk.yellow(`recorded expectations not met: ${failures.join(", ")}`));

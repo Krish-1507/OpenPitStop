@@ -4,8 +4,9 @@ import boxen from "boxen";
 import path from "node:path";
 import fs from "node:fs";
 import type { ScanResult, Cluster, ScanIssue } from "../analyzers/types.js";
-import { computeScore } from "../report/score.js";
+import { computeScore, type ScoreResult } from "../report/score.js";
 import { brandBanner } from "../brand.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 /**
  * `pitstop next` — the sticky-loop helper.
@@ -144,6 +145,167 @@ function exists(p: string): boolean {
   }
 }
 
+function addLanguage(ctx: RepoContext, label: string): void {
+  ctx.language = ctx.language ? `${ctx.language} + ${label}` : label;
+}
+
+function hasDependency(deps: Record<string, unknown>, name: string): boolean {
+  return deps[name] !== undefined;
+}
+
+function addNodeFrontendFrameworks(ctx: RepoContext, deps: Record<string, unknown>): void {
+  if (hasDependency(deps, "next")) ctx.frameworks.push("Next.js");
+  if (hasDependency(deps, "react")) ctx.frameworks.push("React");
+  if (hasDependency(deps, "vue")) ctx.frameworks.push("Vue");
+  if (hasDependency(deps, "@angular/core")) ctx.frameworks.push("Angular");
+  if (hasDependency(deps, "nuxt")) ctx.frameworks.push("Nuxt");
+  if (hasDependency(deps, "svelte") || hasDependency(deps, "@sveltejs/kit")) ctx.frameworks.push("Svelte");
+}
+
+function addNodeBackendFrameworks(ctx: RepoContext, deps: Record<string, unknown>): void {
+  if (hasDependency(deps, "express")) {
+    ctx.frameworks.push("Express");
+    ctx.isApi = true;
+  }
+  if (hasDependency(deps, "fastify")) {
+    ctx.frameworks.push("Fastify");
+    ctx.isApi = true;
+  }
+  if (hasDependency(deps, "koa")) {
+    ctx.frameworks.push("Koa");
+    ctx.isApi = true;
+  }
+  if (hasDependency(deps, "@nestjs/core")) {
+    ctx.frameworks.push("NestJS");
+    ctx.isApi = true;
+  }
+  if (hasDependency(deps, "hapi")) {
+    ctx.frameworks.push("Hapi");
+    ctx.isApi = true;
+  }
+  if (hasDependency(deps, "@remix-run/react")) {
+    ctx.frameworks.push("Remix");
+    ctx.isWeb = true;
+  }
+}
+
+function nodeHasWebDeps(deps: Record<string, unknown>): boolean {
+  return (
+    hasDependency(deps, "react") ||
+    hasDependency(deps, "vue") ||
+    hasDependency(deps, "next") ||
+    hasDependency(deps, "nuxt") ||
+    hasDependency(deps, "svelte") ||
+    hasDependency(deps, "@angular/core")
+  );
+}
+
+function detectNodeTestFramework(ctx: RepoContext, deps: Record<string, unknown>): void {
+  if (hasDependency(deps, "jest")) ctx.testFramework = "Jest";
+  else if (hasDependency(deps, "vitest")) ctx.testFramework = "Vitest";
+  else if (hasDependency(deps, "mocha")) ctx.testFramework = "Mocha";
+  else if (hasDependency(deps, "@playwright/test") || hasDependency(deps, "cypress")) {
+    ctx.testFramework = "Playwright/Cypress (e2e)";
+  }
+}
+
+function detectNodePackageManager(repo: string): string {
+  if (exists(path.join(repo, "package-lock.json"))) return "npm";
+  if (exists(path.join(repo, "yarn.lock"))) return "Yarn";
+  if (exists(path.join(repo, "pnpm-lock.yaml"))) return "pnpm";
+  if (exists(path.join(repo, "bun.lockb")) || exists(path.join(repo, "bun.lock"))) return "Bun";
+  return "npm";
+}
+
+function detectNodeContext(repo: string, ctx: RepoContext): void {
+  const pkg = readJSON(path.join(repo, "package.json"));
+  if (!pkg || typeof pkg !== "object") return;
+  ctx.language = "JavaScript/TypeScript";
+  const deps = {
+    ...(pkg.dependencies ?? {}),
+    ...(pkg.devDependencies ?? {}),
+  };
+  addNodeFrontendFrameworks(ctx, deps);
+  addNodeBackendFrameworks(ctx, deps);
+  if (nodeHasWebDeps(deps)) ctx.isWeb = true;
+  detectNodeTestFramework(ctx, deps);
+  ctx.packageManager = detectNodePackageManager(repo);
+}
+
+function detectPythonContext(repo: string, ctx: RepoContext): void {
+  if (
+    !exists(path.join(repo, "requirements.txt")) &&
+    !exists(path.join(repo, "pyproject.toml")) &&
+    !exists(path.join(repo, "setup.py"))
+  ) {
+    return;
+  }
+  addLanguage(ctx, "Python");
+  const req = readJSON(path.join(repo, "requirements.txt")); // usually not JSON, returns null
+  const reqTxt = (req ? "" : safeRead(path.join(repo, "requirements.txt"))) ?? "";
+  if (/django/i.test(reqTxt)) {
+    ctx.frameworks.push("Django");
+    ctx.isWeb = true;
+    ctx.isApi = true;
+  }
+  if (/flask/i.test(reqTxt)) {
+    ctx.frameworks.push("Flask");
+    ctx.isApi = true;
+  }
+  if (/fastapi/i.test(reqTxt)) {
+    ctx.frameworks.push("FastAPI");
+    ctx.isApi = true;
+  }
+  if (/pytest/i.test(reqTxt)) ctx.testFramework = "pytest";
+  ctx.packageManager = ctx.packageManager ?? "pip";
+}
+
+function detectRubyContext(repo: string, ctx: RepoContext): void {
+  if (!exists(path.join(repo, "Gemfile"))) return;
+  addLanguage(ctx, "Ruby");
+  ctx.frameworks.push("Rails");
+  ctx.isWeb = true;
+  ctx.isApi = true;
+  ctx.packageManager = ctx.packageManager ?? "bundler";
+}
+
+function detectSingleFileLanguage(
+  repo: string,
+  ctx: RepoContext,
+  marker: string,
+  label: string,
+  packageManager: string,
+): void {
+  if (!exists(path.join(repo, marker))) return;
+  addLanguage(ctx, label);
+  ctx.packageManager = ctx.packageManager ?? packageManager;
+}
+
+function detectJavaContext(repo: string, ctx: RepoContext): void {
+  if (!exists(path.join(repo, "pom.xml")) && !exists(path.join(repo, "build.gradle"))) return;
+  addLanguage(ctx, "Java");
+  ctx.packageManager = ctx.packageManager ?? "maven/gradle";
+}
+
+function detectCI(repo: string): boolean {
+  return (
+    exists(path.join(repo, ".github", "workflows")) ||
+    exists(path.join(repo, ".gitlab-ci.yml")) ||
+    exists(path.join(repo, ".circleci")) ||
+    exists(path.join(repo, "Jenkinsfile")) ||
+    exists(path.join(repo, "azure-pipelines.yml")) ||
+    exists(path.join(repo, "bitbucket-pipelines.yml"))
+  );
+}
+
+function summarizeStack(ctx: RepoContext): string {
+  const parts: string[] = [];
+  if (ctx.language) parts.push(ctx.language);
+  if (ctx.packageManager && ctx.packageManager !== "npm") parts.push(`(${ctx.packageManager})`);
+  if (ctx.frameworks.length) parts.push("· " + ctx.frameworks.join(" + "));
+  return parts.length ? parts.join(" ") : "unknown stack";
+}
+
 /**
  * Inspect the working tree (not just the scan) so the recommendation is accurate
  * for *this* repo — language, package manager, frameworks, test runner, CI, env.
@@ -159,95 +321,17 @@ export function detectRepoContext(repo: string): RepoContext {
     stackSummary: "unknown stack",
   };
 
-  const pkg = readJSON(path.join(repo, "package.json"));
-  if (pkg && typeof pkg === "object") {
-    ctx.language = "JavaScript/TypeScript";
-    const deps = {
-      ...(pkg.dependencies ?? {}),
-      ...(pkg.devDependencies ?? {}),
-    };
-    const has = (...names: string[]) => names.some((n) => deps[n] !== undefined);
-    const add = (...names: string[]) => ctx.frameworks.push(...names);
+  detectNodeContext(repo, ctx);
+  detectPythonContext(repo, ctx);
+  detectRubyContext(repo, ctx);
+  detectSingleFileLanguage(repo, ctx, "go.mod", "Go", "go mod");
+  detectSingleFileLanguage(repo, ctx, "Cargo.toml", "Rust", "cargo");
+  detectJavaContext(repo, ctx);
+  detectSingleFileLanguage(repo, ctx, "composer.json", "PHP", "composer");
 
-    if (has("next")) add("Next.js");
-    if (has("react")) add("React");
-    if (has("vue")) add("Vue");
-    if (has("@angular/core")) add("Angular");
-    if (has("nuxt")) add("Nuxt");
-    if (has("svelte") || has("@sveltejs/kit")) add("Svelte");
-    if (has("express")) add("Express"), (ctx.isApi = true);
-    if (has("fastify")) add("Fastify"), (ctx.isApi = true);
-    if (has("koa")) add("Koa"), (ctx.isApi = true);
-    if (has("@nestjs/core")) add("NestJS"), (ctx.isApi = true);
-    if (has("hapi")) add("Hapi"), (ctx.isApi = true);
-    if (has("@remix-run/react")) add("Remix"), (ctx.isWeb = true);
-    if (has("react") || has("vue") || has("next") || has("nuxt") || has("svelte") || has("@angular/core"))
-      ctx.isWeb = true;
-
-    if (has("jest")) ctx.testFramework = "Jest";
-    else if (has("vitest")) ctx.testFramework = "Vitest";
-    else if (has("mocha")) ctx.testFramework = "Mocha";
-    else if (has("@playwright/test") || has("cypress")) ctx.testFramework = "Playwright/Cypress (e2e)";
-
-    // Package manager from the lockfile actually present.
-    if (exists(path.join(repo, "package-lock.json"))) ctx.packageManager = "npm";
-    else if (exists(path.join(repo, "yarn.lock"))) ctx.packageManager = "Yarn";
-    else if (exists(path.join(repo, "pnpm-lock.yaml"))) ctx.packageManager = "pnpm";
-    else if (exists(path.join(repo, "bun.lockb")) || exists(path.join(repo, "bun.lock")))
-      ctx.packageManager = "Bun";
-    else ctx.packageManager = "npm";
-  }
-
-  if (exists(path.join(repo, "requirements.txt")) || exists(path.join(repo, "pyproject.toml")) || exists(path.join(repo, "setup.py"))) {
-    ctx.language = ctx.language ? `${ctx.language} + Python` : "Python";
-    const req = readJSON(path.join(repo, "requirements.txt")); // usually not JSON, returns null
-    const reqTxt = req ? "" : safeRead(path.join(repo, "requirements.txt"));
-    if (/django/i.test(reqTxt ?? "")) ctx.frameworks.push("Django"), (ctx.isWeb = true), (ctx.isApi = true);
-    if (/flask/i.test(reqTxt ?? "")) ctx.frameworks.push("Flask"), (ctx.isApi = true);
-    if (/fastapi/i.test(reqTxt ?? "")) ctx.frameworks.push("FastAPI"), (ctx.isApi = true);
-    if (/pytest/i.test(reqTxt ?? "")) ctx.testFramework = "pytest";
-    ctx.packageManager = ctx.packageManager ?? "pip";
-  }
-
-  if (exists(path.join(repo, "Gemfile"))) {
-    ctx.language = ctx.language ? `${ctx.language} + Ruby` : "Ruby";
-    ctx.frameworks.push("Rails");
-    ctx.isWeb = true;
-    ctx.isApi = true;
-    ctx.packageManager = ctx.packageManager ?? "bundler";
-  }
-  if (exists(path.join(repo, "go.mod"))) {
-    ctx.language = ctx.language ? `${ctx.language} + Go` : "Go";
-    ctx.packageManager = ctx.packageManager ?? "go mod";
-  }
-  if (exists(path.join(repo, "Cargo.toml"))) {
-    ctx.language = ctx.language ? `${ctx.language} + Rust` : "Rust";
-    ctx.packageManager = ctx.packageManager ?? "cargo";
-  }
-  if (exists(path.join(repo, "pom.xml")) || exists(path.join(repo, "build.gradle"))) {
-    ctx.language = ctx.language ? `${ctx.language} + Java` : "Java";
-    ctx.packageManager = ctx.packageManager ?? "maven/gradle";
-  }
-  if (exists(path.join(repo, "composer.json"))) {
-    ctx.language = ctx.language ? `${ctx.language} + PHP` : "PHP";
-    ctx.packageManager = ctx.packageManager ?? "composer";
-  }
-
-  ctx.hasCI =
-    exists(path.join(repo, ".github", "workflows")) ||
-    exists(path.join(repo, ".gitlab-ci.yml")) ||
-    exists(path.join(repo, ".circleci")) ||
-    exists(path.join(repo, "Jenkinsfile")) ||
-    exists(path.join(repo, "azure-pipelines.yml")) ||
-    exists(path.join(repo, "bitbucket-pipelines.yml"));
-
+  ctx.hasCI = detectCI(repo);
   ctx.hasEnv = walkFor(repo, /^\.env(\..+)?$/, 2);
-
-  const parts: string[] = [];
-  if (ctx.language) parts.push(ctx.language);
-  if (ctx.packageManager && ctx.packageManager !== "npm") parts.push(`(${ctx.packageManager})`);
-  if (ctx.frameworks.length) parts.push("· " + ctx.frameworks.join(" + "));
-  ctx.stackSummary = parts.length ? parts.join(" ") : "unknown stack";
+  ctx.stackSummary = summarizeStack(ctx);
   return ctx;
 }
 
@@ -288,28 +372,29 @@ function locOf(repo: string, i: ScanIssue): string {
   return `${rel}${i.line ? ":" + i.line : ""}`;
 }
 
-function buildPlan(
+function addPlanStep(steps: PlanStep[], s: PlanStep): void {
+  const dup = steps.find((x) => x.command === s.command);
+  if (!dup) {
+    steps.push(s);
+    return;
+  }
+  if (s.priority < dup.priority) dup.priority = s.priority;
+  if (!dup.why.includes(s.why)) dup.why = `${dup.why} ${s.why}`;
+}
+
+function reachPhrase(ctx: RepoContext): string {
+  const entry = ctx.isApi ? "reachable through the API" : ctx.isWeb ? "rendered to users" : "in the affected module";
+  return ctx.hasEnv ? `${entry} (and secrets live in .env here)` : entry;
+}
+
+function addIssueSteps(
+  steps: PlanStep[],
   repo: string,
   scan: ScanResult,
   ctx: RepoContext,
-  signals: { penDone: boolean; verifyDone: boolean },
+  reach: string,
   driven: Set<string>,
-): PlanStep[] {
-  const steps: PlanStep[] = [];
-
-  const add = (s: PlanStep) => {
-    const dup = steps.find((x) => x.command === s.command);
-    if (dup) {
-      if (s.priority < dup.priority) dup.priority = s.priority;
-      if (!dup.why.includes(s.why)) dup.why = `${dup.why} ${s.why}`;
-      return;
-    }
-    steps.push(s);
-  };
-
-  const entry = ctx.isApi ? "reachable through the API" : ctx.isWeb ? "rendered to users" : "in the affected module";
-  const reach = ctx.hasEnv ? `${entry} (and secrets live in .env here)` : entry;
-
+): number {
   // Individual security findings, highest severity first.
   const issues = [...(scan.security?.issues ?? [])];
   const sevRank = (s: string) =>
@@ -322,7 +407,7 @@ function buildPlan(
     const loc = locOf(repo, i);
     const reproable = REPROABLE.some((c) => cat.includes(c));
     if (reproable) {
-      add({
+      addPlanStep(steps, {
         command: `pitstop drive ${i.id}`,
         priority: P_DRIVE,
         findingId: i.id,
@@ -336,12 +421,20 @@ function buildPlan(
       staticFindings++;
     }
   }
+  return staticFindings;
+}
 
+function addClusterSteps(
+  steps: PlanStep[],
+  ctx: RepoContext,
+  scan: ScanResult,
+  driven: Set<string>,
+): void {
   // Root-cause clusters (shared root cause behind several symptoms).
   for (const c of scan.clusters ?? []) {
     const id = c.rootCause.id;
     if (!id || driven.has(id)) continue;
-    add({
+    addPlanStep(steps, {
       command: `pitstop drive ${id}`,
       priority: P_DRIVE,
       findingId: id,
@@ -350,21 +443,26 @@ function buildPlan(
         `${c.sharedFiles.length} file(s)). Drive the agent to fix the shared root cause once.`,
     });
   }
+}
 
+function addPenSteps(
+  steps: PlanStep[],
+  ctx: RepoContext,
+  scan: ScanResult,
+  signals: { penDone: boolean; verifyDone: boolean },
+): void {
   // Red tests → capture them as failing-first repro so a fix can't fake green.
-  if ((scan.tests?.failed ?? 0) > 0) {
-    if (!signals.penDone) {
-      add({
-        command: `pitstop pen --fix`,
-        priority: P_PEN,
-        why: `${ctx.stackSummary}: ${scan.tests!.failed} test(s) are red — capture them as failing-first repro tests before fixing.`,
-      });
-    }
+  if ((scan.tests?.failed ?? 0) > 0 && !signals.penDone) {
+    addPlanStep(steps, {
+      command: `pitstop pen --fix`,
+      priority: P_PEN,
+      why: `${ctx.stackSummary}: ${scan.tests!.failed} test(s) are red — capture them as failing-first repro tests before fixing.`,
+    });
   }
 
   // Accessibility → capture a repro + apply the fix.
   if ((scan.accessibility?.issues?.length ?? 0) > 0 && !signals.penDone) {
-    add({
+    addPlanStep(steps, {
       command: `pitstop pen --fix`,
       priority: P_PEN,
       why: `${ctx.stackSummary}: ${scan.accessibility!.issues!.length} accessibility issue(s) — capture a repro and apply the fix.`,
@@ -379,19 +477,21 @@ function buildPlan(
     (scan.tests?.failed ?? 0) === 0 &&
     !signals.penDone
   ) {
-    add({
+    addPlanStep(steps, {
       command: `pitstop pen`,
       priority: P_PEN,
       why: `${ctx.stackSummary}: no static issues caught — adversarially red-team the app with pitstop pen to find runtime/authorization bugs the scan can't see.`,
     });
   }
+}
 
+function addDependencySteps(steps: PlanStep[], ctx: RepoContext, scan: ScanResult): void {
   // Dependency / circular / orphan graph problems → supply-chain hardening.
   const circular = scan.dependencyGraph?.circular?.length ?? 0;
   const orphans = scan.dependencyGraph?.orphans?.length ?? 0;
   const depAdvisory = (scan.security?.issues ?? []).some((i) => catOf(i).includes("dependency"));
   if (circular > 0 || orphans > 0 || depAdvisory) {
-    add({
+    addPlanStep(steps, {
       command: `pitstop lockfile`,
       priority: P_LOCKFILE,
       why:
@@ -402,10 +502,16 @@ function buildPlan(
         `break cycles and verify lockfile integrity with pitstop lockfile.`,
     });
   }
+}
 
+function addVerifySteps(
+  steps: PlanStep[],
+  signals: { penDone: boolean; verifyDone: boolean },
+  staticFindings: number,
+): void {
   // Always: prove the fix is real, then lock it in, then share.
   if (!signals.verifyDone) {
-    add({
+    addPlanStep(steps, {
       command: `pitstop verify`,
       priority: P_VERIFY,
       why:
@@ -415,17 +521,32 @@ function buildPlan(
           : ""),
     });
   }
-  add({
+  addPlanStep(steps, {
     command: `pitstop gate --score 60`,
     priority: P_GATE,
     why: `lock the win with a one-number CI / pre-commit gate at score 60.`,
   });
-  add({
+  addPlanStep(steps, {
     command: `pitstop report`,
     priority: P_REPORT,
     why: `share the scorecard (HTML/MD) with sealed evidence.`,
   });
+}
 
+function buildPlan(
+  repo: string,
+  scan: ScanResult,
+  ctx: RepoContext,
+  signals: { penDone: boolean; verifyDone: boolean },
+  driven: Set<string>,
+): PlanStep[] {
+  const steps: PlanStep[] = [];
+  const reach = reachPhrase(ctx);
+  const staticFindings = addIssueSteps(steps, repo, scan, ctx, reach, driven);
+  addClusterSteps(steps, ctx, scan, driven);
+  addPenSteps(steps, ctx, scan, signals);
+  addDependencySteps(steps, ctx, scan);
+  addVerifySteps(steps, signals, staticFindings);
   steps.sort((a, b) => a.priority - b.priority);
   return steps;
 }
@@ -458,9 +579,18 @@ export interface NextState {
   confidence: "high" | "medium" | "low";
 }
 
-export function computeNext(repo: string): NextState {
-  const scanPath = path.join(repo, ".pitstop", "scan-latest.json");
-  const baselineState = (why: string, pending: string[]): NextState => ({
+interface NextCounts {
+  security: number;
+  clusters: number;
+  circular: number;
+  testFailed: number;
+  dup: number;
+  a11y: number;
+  devex: number;
+}
+
+function baselineNextState(repo: string, why: string, pending: string[]): NextState {
+  return {
     nextCommand: "pitstop scan",
     why,
     pending,
@@ -469,10 +599,171 @@ export function computeNext(repo: string): NextState {
     plan: [{ command: "pitstop scan", priority: P_BASELINE, why }],
     repoContext: detectRepoContext(repo),
     confidence: "low",
-  });
+  };
+}
 
+function countNextFindings(scan: ScanResult, driven: Set<string>): NextCounts {
+  const security = (scan.security?.issues ?? []).filter((i) => i.id && !driven.has(i.id)).length;
+  const clusters = (scan.clusters ?? []).filter((c) => c.rootCause.id && !driven.has(c.rootCause.id)).length;
+  const circular = scan.dependencyGraph?.circular?.length ?? 0;
+  const testFailed = scan.tests?.failed ?? 0;
+  const dup = scan.duplication?.cloneCount ?? 0;
+  const a11y = scan.accessibility?.issues?.length ?? 0;
+  const devex = scan.devex?.unusedExports?.length ?? 0;
+  return { security, clusters, circular, testFailed, dup, a11y, devex };
+}
+
+function nextCountsRecord(counts: NextCounts): Record<string, number> {
+  return {
+    security: counts.security,
+    clusters: counts.clusters,
+    circular: counts.circular,
+    testFailed: counts.testFailed,
+    dup: counts.dup,
+    a11y: counts.a11y,
+    devex: counts.devex,
+  };
+}
+
+function hasOpenIssues(counts: NextCounts): boolean {
+  return (
+    counts.security > 0 ||
+    counts.clusters > 0 ||
+    counts.circular > 0 ||
+    counts.testFailed > 0 ||
+    counts.dup > 0 ||
+    counts.a11y > 0 ||
+    counts.devex > 0
+  );
+}
+
+function scoreOf(scan: ScanResult): ScoreResult | undefined {
+  try {
+    return computeScore(scan);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveTop(scan: ScanResult, driven: Set<string>): { topId?: string; topCategory?: string } {
+  const topId =
+    topClusterId(scan.clusters?.filter((c) => c.rootCause.id && !driven.has(c.rootCause.id))) ??
+    scan.security?.issues?.find((i) => i.id && !driven.has(i.id))?.id;
+  const topCategory =
+    scan.security?.issues?.find((i) => i.id)?.category ?? scan.clusters?.[0]?.rootCause.type;
+  return { topId, topCategory };
+}
+
+function resolveNextPlan(
+  repo: string,
+  scan: ScanResult,
+  ctx: RepoContext,
+  signals: { penDone: boolean; verifyDone: boolean },
+  driven: Set<string>,
+  openIssues: boolean,
+  fullyFixed: boolean,
+  scoreResult: ScoreResult | undefined,
+  score: number,
+): { plan: PlanStep[]; nextCommand: string; why: string } {
+  if (!openIssues) {
+    if (fullyFixed) {
+      const plan = buildDonePlan(ctx);
+      return { plan, nextCommand: plan[0].command, why: plan[0].why };
+    }
+    const reason = scoreResult?.cap?.reasons.join(", ");
+    const plan: PlanStep[] = [
+      {
+        command: "pitstop scan",
+        priority: P_BASELINE,
+        why: reason
+          ? `no open findings, but the score is capped at ${scoreResult?.cap?.value}: ${reason}. Close that measurement gap, then re-scan.`
+          : `repo is empty — add real source and re-scan for a meaningful read (score is ${score}/100 with zero findings, which is not a clean bill of health).`,
+      },
+    ];
+    return { plan, nextCommand: "pitstop scan", why: plan[0].why };
+  }
+  const plan = buildPlan(repo, scan, ctx, signals, driven);
+  return {
+    plan,
+    nextCommand: plan[0]?.command ?? "pitstop scan",
+    why: plan[0]?.why ?? "run the next step in the plan below",
+  };
+}
+
+function securityPendingLine(
+  counts: NextCounts,
+  plan: PlanStep[],
+  topId: string | undefined,
+  topCategory: string | undefined,
+): string | undefined {
+  if (counts.security <= 0) return undefined;
+  const est = effortMin(topCategory);
+  const link = topId ? ` · inspect: \`pitstop inspect ${topId}\`` : "";
+  const nextForSec = plan.find((s) => s.findingId === topId)?.command ?? "pitstop pen --fix";
+  return `${counts.security} security finding(s) open (~${est} min)${link} — next: \`${nextForSec}\``;
+}
+
+function clusterPendingLine(scan: ScanResult, clusters: number): string {
+  const id = topClusterId(scan.clusters);
+  const link = id ? ` · \`pitstop inspect ${id}\`` : "";
+  return `${clusters} root-cause cluster(s) to fix (~6 min)${link}`;
+}
+
+function testPendingLine(testFailed: number, reproDone: boolean): string {
+  return `${testFailed} failing test(s) to make pass (~5 min)${reproDone ? " (repro captured)" : ""}`;
+}
+
+function needsVerifyPending(counts: NextCounts, signals: { penDone: boolean; verifyDone: boolean }): boolean {
+  return !signals.verifyDone && (signals.penDone || counts.security > 0 || counts.testFailed > 0);
+}
+
+function finalPendingLine(
+  fullyFixed: boolean,
+  scoreResult: ScoreResult | undefined,
+  score: number,
+): string {
+  if (fullyFixed) return "nothing open — repo is fully fixed ✓";
+  const reason = scoreResult?.cap?.reasons.join(", ");
+  return reason
+    ? `no open findings, but the score is capped: ${reason} — close the gap, then re-scan`
+    : `no open findings but repo scores ${score}/100 — add real source and re-scan`;
+}
+
+function buildPendingLines(
+  scan: ScanResult,
+  counts: NextCounts,
+  plan: PlanStep[],
+  topId: string | undefined,
+  topCategory: string | undefined,
+  signals: { penDone: boolean; verifyDone: boolean },
+  reproDone: boolean,
+  fullyFixed: boolean,
+  scoreResult: ScoreResult | undefined,
+  score: number,
+): string[] {
+  const pending: string[] = [];
+  const securityLine = securityPendingLine(counts, plan, topId, topCategory);
+  if (securityLine) pending.push(securityLine);
+  if (counts.clusters > 0) pending.push(clusterPendingLine(scan, counts.clusters));
+  if (counts.circular > 0) pending.push(`${counts.circular} circular dependenc(ies) to break (~6 min)`);
+  if (counts.testFailed > 0) pending.push(testPendingLine(counts.testFailed, reproDone));
+  if (counts.dup > 0) pending.push(`${counts.dup} duplicated block(s) to de-duplicate (~3 min)`);
+  if (counts.a11y > 0) pending.push(`${counts.a11y} accessibility issue(s) to fix (~3 min)`);
+  if (counts.devex > 0) pending.push(`${counts.devex} unused export(s) to clean (~2 min)`);
+  if (needsVerifyPending(counts, signals)) {
+    pending.push("verification not run — `pitstop verify`");
+  }
+  if (pending.length === 0) {
+    pending.push(finalPendingLine(fullyFixed, scoreResult, score));
+  }
+  return pending;
+}
+
+export function computeNext(repo: string): NextState {
+  const scanPath = path.join(repo, ".pitstop", "scan-latest.json");
   if (!fs.existsSync(scanPath)) {
-    return baselineState(
+    return baselineNextState(
+      repo,
       "no baseline yet — measure the repo so OpenPitStop knows what to fix",
       ["establish a baseline with `pitstop scan`"],
     );
@@ -482,114 +773,52 @@ export function computeNext(repo: string): NextState {
   try {
     scan = JSON.parse(fs.readFileSync(scanPath, "utf8")) as ScanResult;
   } catch {
-    return baselineState(
+    return baselineNextState(
+      repo,
       "scan-latest.json is unreadable — re-run the scan to rebuild the baseline",
       ["rebuild the baseline with `pitstop scan`"],
     );
   }
 
   const ctx = detectRepoContext(repo);
-
   const driven = loadDriven(repo);
-  const security =
-    (scan.security?.issues ?? []).filter((i) => i.id && !driven.has(i.id)).length;
-  const clusters = (scan.clusters ?? []).filter((c) => c.rootCause.id && !driven.has(c.rootCause.id)).length;
-  const circular = scan.dependencyGraph?.circular?.length ?? 0;
-  const testFailed = scan.tests?.failed ?? 0;
-  const dup = scan.duplication?.cloneCount ?? 0;
-  const a11y = scan.accessibility?.issues?.length ?? 0;
-  const devex = scan.devex?.unusedExports?.length ?? 0;
-
+  const counts = countNextFindings(scan, driven);
   const penDone = fs.existsSync(path.join(repo, ".pitstop", "pen-latest.json"));
   const verifyDone = listDir(path.join(repo, ".pitstop"), /^verify-.*\.json$/).length > 0;
   const reproDone = walkFor(repo, /pitstop-repro-.*\.test\./);
+  const openIssues = hasOpenIssues(counts);
 
-  const openIssues =
-    security > 0 || clusters > 0 || circular > 0 || testFailed > 0 || dup > 0 || a11y > 0 || devex > 0;
-
-  const scoreResult = (() => {
-    try {
-      return computeScore(scan);
-    } catch {
-      return undefined;
-    }
-  })();
+  const scoreResult = scoreOf(scan);
   const score = scoreResult?.score ?? 0;
   // "Fully fixed" means no open findings AND no unmeasured required signal.
   // A capped score (no tests, no security audit, failed graph) is not a clean
   // bill of health, even when the categories that did run are green.
   const fullyFixed = !openIssues && score >= 60 && !scoreResult?.cap;
+  const { topId, topCategory } = resolveTop(scan, driven);
 
-  const topId =
-    topClusterId(scan.clusters?.filter((c) => c.rootCause.id && !driven.has(c.rootCause.id))) ??
-    scan.security?.issues?.find((i) => i.id && !driven.has(i.id))?.id;
-  const topCategory =
-    scan.security?.issues?.find((i) => i.id)?.category ?? scan.clusters?.[0]?.rootCause.type;
-
-  let plan: PlanStep[];
-  let nextCommand: string;
-  let why: string;
-
-  if (!openIssues) {
-    if (fullyFixed) {
-      plan = buildDonePlan(ctx);
-      nextCommand = plan[0].command;
-      why = plan[0].why;
-    } else {
-      const reason = scoreResult?.cap?.reasons.join(", ");
-      plan = [
-        {
-          command: "pitstop scan",
-          priority: P_BASELINE,
-          why: reason
-            ? `no open findings, but the score is capped at ${scoreResult?.cap?.value}: ${reason}. Close that measurement gap, then re-scan.`
-            : `repo is empty — add real source and re-scan for a meaningful read (score is ${score}/100 with zero findings, which is not a clean bill of health).`,
-        },
-      ];
-      nextCommand = "pitstop scan";
-      why = plan[0].why;
-    }
-  } else {
-    plan = buildPlan(repo, scan, ctx, { penDone, verifyDone }, driven);
-    nextCommand = plan[0]?.command ?? "pitstop scan";
-    why = plan[0]?.why ?? "run the next step in the plan below";
-  }
-
-  const pending: string[] = [];
-  if (security > 0) {
-    const est = effortMin(topCategory);
-    const link = topId ? ` · inspect: \`pitstop inspect ${topId}\`` : "";
-    const nextForSec = plan.find((s) => s.findingId === topId)?.command ?? "pitstop pen --fix";
-    pending.push(
-      `${security} security finding(s) open (~${est} min)${link} — next: \`${nextForSec}\``,
-    );
-  }
-  if (clusters > 0) {
-    const id = topClusterId(scan.clusters);
-    const link = id ? ` · \`pitstop inspect ${id}\`` : "";
-    pending.push(`${clusters} root-cause cluster(s) to fix (~6 min)${link}`);
-  }
-  if (circular > 0) pending.push(`${circular} circular dependenc(ies) to break (~6 min)`);
-  if (testFailed > 0) {
-    pending.push(`${testFailed} failing test(s) to make pass (~5 min)${reproDone ? " (repro captured)" : ""}`);
-  }
-  if (dup > 0) pending.push(`${dup} duplicated block(s) to de-duplicate (~3 min)`);
-  if (a11y > 0) pending.push(`${a11y} accessibility issue(s) to fix (~3 min)`);
-  if (devex > 0) pending.push(`${devex} unused export(s) to clean (~2 min)`);
-  if (!verifyDone && (penDone || security > 0 || testFailed > 0)) {
-    pending.push("verification not run — `pitstop verify`");
-  }
-  if (pending.length === 0) {
-    if (fullyFixed) pending.push("nothing open — repo is fully fixed ✓");
-    else {
-      const reason = scoreResult?.cap?.reasons.join(", ");
-      pending.push(
-        reason
-          ? `no open findings, but the score is capped: ${reason} — close the gap, then re-scan`
-          : `no open findings but repo scores ${score}/100 — add real source and re-scan`,
-      );
-    }
-  }
+  const { plan, nextCommand, why } = resolveNextPlan(
+    repo,
+    scan,
+    ctx,
+    { penDone, verifyDone },
+    driven,
+    openIssues,
+    fullyFixed,
+    scoreResult,
+    score,
+  );
+  const pending = buildPendingLines(
+    scan,
+    counts,
+    plan,
+    topId,
+    topCategory,
+    { penDone, verifyDone },
+    reproDone,
+    fullyFixed,
+    scoreResult,
+    score,
+  );
 
   const confidence: NextState["confidence"] =
     plan.length <= 1 ? "high" : plan.length <= 3 ? "medium" : "medium";
@@ -598,7 +827,7 @@ export function computeNext(repo: string): NextState {
     nextCommand,
     why,
     pending,
-    counts: { security, clusters, circular, testFailed, dup, a11y, devex },
+    counts: nextCountsRecord(counts),
     fullyFixed,
     topId,
     plan,
@@ -635,24 +864,24 @@ export async function celebrateCard(): Promise<void> {
     chalk.cyan("pitstop gate --score 60") +
     " — lock it in CI / pre-commit";
   console.log(
-    boxen(body, {
+    redactText(boxen(body, {
       title: " PITSTOP — DONE ",
       titleAlignment: "center",
       borderStyle: "double",
       padding: 1,
       borderColor: "green",
-    }),
+    })),
   );
 }
 
 function renderPlan(plan: PlanStep[], current = 0): string {
-  return plan
+  return redactText(plan
     .map((s, i) => {
       const marker = i === current ? chalk.green.bold("▶") : chalk.dim("•");
       const cmd = i === current ? chalk.bold.cyan(s.command) : chalk.cyan(s.command);
       return `  ${marker} ${cmd}\n     ${chalk.dim(s.why)}`;
     })
-    .join("\n");
+    .join("\n"));
 }
 
 export async function printNextCard(repo: string): Promise<void> {
@@ -680,13 +909,13 @@ export async function printNextCard(repo: string): Promise<void> {
       : "");
 
   console.log(
-    boxen(body, {
+    redactText(boxen(body, {
       title: " PITSTOP — Next ",
       titleAlignment: "center",
       borderStyle: "round",
       padding: 1,
       borderColor: "cyan",
-    }),
+    })),
   );
   // Copy-paste "Run it" block — terminals/chat UIs that support fenced bash
   // render this as a one-click-runnable command.
@@ -705,7 +934,7 @@ export const nextCmd = new Command("next")
     const repo = path.resolve(repoArg);
     const s = computeNext(repo);
     if (options.json) {
-      console.log(JSON.stringify({ repo, ...s }, null, 2));
+      console.log(JSON.stringify(redactDeep({ repo, ...s }), null, 2));
       return;
     }
     if (options.plan) {

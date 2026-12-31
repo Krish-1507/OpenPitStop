@@ -7,6 +7,7 @@ import {
   type EngineeringScore,
 } from "./types.js";
 import { grade } from "./score.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * audit/report.ts — the 15-section engineering report.
@@ -99,7 +100,7 @@ export function renderMarkdown(report: AuditReport): string {
     lines.push("");
   });
 
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+  return redactText(lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n");
 }
 
 function sectionExecutive(
@@ -962,7 +963,7 @@ export function renderAuditSummary(report: AuditReport): string {
     lines.push("Limits: " + report.limits.slice(0, 2).join(" "));
     lines.push("");
   }
-  return lines.join("\n");
+  return redactText(lines.join("\n"));
 }
 
 function bar(score: number): string {

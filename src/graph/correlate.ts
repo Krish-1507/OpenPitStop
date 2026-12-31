@@ -1,8 +1,8 @@
-import fs from "node:fs";
 import path from "node:path";
 import { buildEdges } from "../analyzers/dependencyGraph.js";
 import type { ScanResult, Cluster, ClusterFinding } from "../analyzers/types.js";
 import { findingIdFor, ledgerFindingId } from "../repro/ids.js";
+import { addEdge } from "./adjacency.js";
 
 /**
  * HEURISTIC (not magic):
@@ -165,15 +165,11 @@ export function correlate(
 
   // Undirected adjacency for hop-distance checks.
   const adj = new Map<string, Set<string>>();
-  const link = (a: string, b: string) => {
-    if (!adj.has(a)) adj.set(a, new Set());
-    adj.get(a)!.add(b);
-  };
   for (const [u, deps] of edges) {
-    link(u, u);
+    addEdge(adj, u, u);
     for (const v of deps) {
-      link(u, v);
-      link(v, u);
+      addEdge(adj, u, v);
+      addEdge(adj, v, u);
     }
   }
 

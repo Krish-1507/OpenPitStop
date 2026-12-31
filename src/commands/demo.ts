@@ -6,6 +6,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { safeExec, safeExecAsync } from "../analyzers/util.js";
 import { runScan, renderBox } from "./scan.js";
+import { LONG_COMMAND_TIMEOUT_MS } from "../timeouts.js";
 import { createSpinner } from "../ui/spinner.js";
 
 /**
@@ -74,7 +75,7 @@ async function ensureDeps(demoName: string, src: string, tmp: string): Promise<b
     "npm",
     ["install", "--no-audit", "--no-fund", "--loglevel=error"],
     cacheRoot,
-    240000,
+    LONG_COMMAND_TIMEOUT_MS,
   );
   if (install.code !== 0) return false;
   return linkModules(cacheModules, target);

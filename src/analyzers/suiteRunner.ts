@@ -176,25 +176,43 @@ export function parseGoTestOutput(stdout: string): {
   return { tests, passed, failed };
 }
 
-async function runGo(repo: string): Promise<SuiteRun | null> {
-  if (!commandExists("go")) return null;
+interface ParsedSuiteConfig {
+  command: string;
+  args: string[];
+  framework: string;
+  parse: (stdout: string) => { tests: SuiteRun["tests"]; passed: number; failed: number };
+  unparseable: (result: { stdout: string; stderr: string }) => string;
+}
+
+async function runParsedSuite(repo: string, config: ParsedSuiteConfig): Promise<SuiteRun | null> {
+  if (!commandExists(config.command)) return null;
   const start = performance.now();
-  const r = await safeExecAsync("go", ["test", "-json", "./..."], repo, 300000);
+  const r = await safeExecAsync(config.command, config.args, repo, 300000);
   const durationMs = Math.round(performance.now() - start);
-  const { tests, passed, failed } = parseGoTestOutput(r.stdout);
+  const { tests, passed, failed } = config.parse(r.stdout);
   if (tests.length === 0) {
     if (r.code === 0) return null;
     return {
-      framework: "go test",
+      framework: config.framework,
       tests: [],
       total: 0,
       passed: 0,
       failed: 0,
       durationMs,
-      unparseable: noParseableResults("go test", r, "", goTestFailureDetail(r)),
+      unparseable: config.unparseable(r),
     };
   }
-  return { framework: "go test", tests, total: tests.length, passed, failed, durationMs };
+  return { framework: config.framework, tests, total: tests.length, passed, failed, durationMs };
+}
+
+function runGo(repo: string): Promise<SuiteRun | null> {
+  return runParsedSuite(repo, {
+    command: "go",
+    args: ["test", "-json", "./..."],
+    framework: "go test",
+    parse: parseGoTestOutput,
+    unparseable: (r) => noParseableResults("go test", r, "", goTestFailureDetail(r)),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -231,29 +249,14 @@ export function parseCargoTestOutput(stdout: string): {
   return { tests, passed, failed };
 }
 
-async function runCargo(repo: string): Promise<SuiteRun | null> {
-  if (!commandExists("cargo")) return null;
-  const start = performance.now();
-  const r = await safeExecAsync("cargo", ["test", "--", "--format", "json"], repo, 300000);
-  const durationMs = Math.round(performance.now() - start);
-  const { tests, passed, failed } = parseCargoTestOutput(r.stdout);
-  if (tests.length === 0) {
-    if (r.code === 0) return null;
-    return {
-      framework: "cargo test",
-      tests: [],
-      total: 0,
-      passed: 0,
-      failed: 0,
-      durationMs,
-      unparseable: noParseableResults(
-        "cargo test",
-        r,
-        " (--format json needs Rust >= 1.70)",
-      ),
-    };
-  }
-  return { framework: "cargo test", tests, total: tests.length, passed, failed, durationMs };
+function runCargo(repo: string): Promise<SuiteRun | null> {
+  return runParsedSuite(repo, {
+    command: "cargo",
+    args: ["test", "--", "--format", "json"],
+    framework: "cargo test",
+    parse: parseCargoTestOutput,
+    unparseable: (r) => noParseableResults("cargo test", r, " (--format json needs Rust >= 1.70)"),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -294,25 +297,14 @@ export function parseFlutterMachineOutput(stdout: string): {
   return { tests, passed, failed };
 }
 
-async function runFlutter(repo: string): Promise<SuiteRun | null> {
-  if (!commandExists("flutter")) return null;
-  const start = performance.now();
-  const r = await safeExecAsync("flutter", ["test", "--machine"], repo, 300000);
-  const durationMs = Math.round(performance.now() - start);
-  const { tests, passed, failed } = parseFlutterMachineOutput(r.stdout);
-  if (tests.length === 0) {
-    if (r.code === 0) return null;
-    return {
-      framework: "flutter test",
-      tests: [],
-      total: 0,
-      passed: 0,
-      failed: 0,
-      durationMs,
-      unparseable: noParseableResults("flutter test", r),
-    };
-  }
-  return { framework: "flutter test", tests, total: tests.length, passed, failed, durationMs };
+function runFlutter(repo: string): Promise<SuiteRun | null> {
+  return runParsedSuite(repo, {
+    command: "flutter",
+    args: ["test", "--machine"],
+    framework: "flutter test",
+    parse: parseFlutterMachineOutput,
+    unparseable: (r) => noParseableResults("flutter test", r),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -414,6 +406,53 @@ export function parseGradleXml(xml: string): { passed: number; failed: number; t
   return { passed: total - failed, failed, total };
 }
 
+interface GradleTotals {
+  passed: number;
+  failed: number;
+  total: number;
+}
+
+function mergeGradleTotals(a: GradleTotals, b: GradleTotals): GradleTotals {
+  return {
+    passed: a.passed + b.passed,
+    failed: a.failed + b.failed,
+    total: a.total + b.total,
+  };
+}
+
+function readGradleResultXml(file: string): GradleTotals | null {
+  try {
+    return parseGradleXml(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function collectGradleResults(resultsDir: string): GradleTotals | null {
+  if (!fs.existsSync(resultsDir)) return null;
+  let parsed: GradleTotals | null = null;
+  const stack = [resultsDir];
+  while (stack.length) {
+    const dir = stack.pop() as string;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        stack.push(path.join(dir, e.name));
+        continue;
+      }
+      if (!e.isFile() || !e.name.endsWith(".xml")) continue;
+      const p = readGradleResultXml(path.join(dir, e.name));
+      if (p) parsed = parsed ? mergeGradleTotals(parsed, p) : p;
+    }
+  }
+  return parsed;
+}
+
 async function runGradle(repo: string): Promise<SuiteRun | null> {
   const cmd = gradleCommand(repo);
   if (!cmd) return null;
@@ -422,37 +461,8 @@ async function runGradle(repo: string): Promise<SuiteRun | null> {
   const durationMs = Math.round(performance.now() - start);
   const out = r.stdout + "\n" + r.stderr;
 
-  let parsed: { passed: number; failed: number; total: number } | null = null;
   const resultsDir = path.join(repo, "build", "test-results", "test");
-  if (fs.existsSync(resultsDir)) {
-    const stack = [resultsDir];
-    while (stack.length) {
-      const dir = stack.pop() as string;
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const e of entries) {
-        if (e.isDirectory()) stack.push(path.join(dir, e.name));
-        else if (e.isFile() && e.name.endsWith(".xml")) {
-          try {
-            const p = parseGradleXml(fs.readFileSync(path.join(dir, e.name), "utf8"));
-            parsed = parsed
-              ? {
-                  passed: parsed.passed + p.passed,
-                  failed: parsed.failed + p.failed,
-                  total: parsed.total + p.total,
-                }
-              : p;
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-    }
-  }
+  const parsed = collectGradleResults(resultsDir);
   if (!parsed || parsed.total === 0) {
     if (/BUILD SUCCESSFUL/i.test(out)) return null;
     return {

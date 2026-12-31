@@ -1,22 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { hashSuiteFiles } from "./verify/holdout.js";
+import { hashSuiteFiles } from "./verify/suiteHash.js";
 import { snapshotRepo } from "./scanCache.js";
+import { withCandidate, type CandidateBinding } from "./candidateContext.js";
 
-export interface CandidateBinding {
-  schema: 1;
-  repo: string;
-  digest: string;
-  head: string | null;
-  clean: boolean;
-  engine: string;
-  policy: string;
-}
-const context = new AsyncLocalStorage<CandidateBinding | null>();
+export type { CandidateBinding } from "./candidateContext.js";
+
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const policies = ["architecture.json", "plan-latest.json", "acceptance-pin.json"];
 
@@ -61,16 +53,14 @@ export function captureCandidate(repo: string): CandidateBinding | null {
   } catch { return null; }
 }
 
-export function activeCandidate(): CandidateBinding | null | undefined { return context.getStore(); }
-
 /** Capture BEFORE execution, including async work and early-return evidence. */
 export async function candidateRun<T extends object>(repo: string, run: () => Promise<T>): Promise<T & { candidateBinding: CandidateBinding | null }> {
   const binding = captureCandidate(repo);
-  return context.run(binding, async () => ({ ...await run(), candidateBinding: binding }));
+  return withCandidate(binding, async () => ({ ...await run(), candidateBinding: binding }));
 }
 export function candidateRunSync<T extends object>(repo: string, run: () => T): T & { candidateBinding: CandidateBinding | null } {
   const binding = captureCandidate(repo);
-  return context.run(binding, () => ({ ...run(), candidateBinding: binding }));
+  return withCandidate(binding, () => ({ ...run(), candidateBinding: binding }));
 }
 
 export function candidateMismatch(repo: string, doc: any, current = captureCandidate(repo)): string | null {

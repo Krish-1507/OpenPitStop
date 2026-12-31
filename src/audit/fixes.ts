@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { checkEvidence, seal } from "../evidence.js";
+import { checkEvidence, sealRedacted } from "../evidence.js";
+import { samePath } from "../pathCompare.js";
 import { safeExec, safeExecAsync } from "../analyzers/util.js";
 import { buildUnderstanding } from "../understand/index.js";
 import { redact, shortHash } from "./text.js";
@@ -89,20 +90,31 @@ export function createFixPlan(repo: string, report: AuditReport): { plan: AuditF
     createdAt: new Date().toISOString(),
     patches,
   };
-  const sealed = seal(plan, "pitstop audit fix plan for " + repo);
+  const sealed = sealRedacted(plan, "pitstop audit fix plan for " + repo);
   const file = path.join(repo, ".pitstop", "audit-fix-plan.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(sealed, null, 2) + "\n");
   return { plan: sealed, file };
 }
 
-export async function applyFixPlan(
+interface ReauditResult {
+  afterScore?: number;
+  beforeScore?: number;
+  resolvedFingerprints: string[];
+  regressions: FixApplyResult["regressions"];
+  note: string;
+  reAuditFailed: boolean;
+}
+
+type WorktreeSetup =
+  | { ok: true; worktree: string; verification: string[] }
+  | { ok: false; result: FixApplyResult };
+
+function preflightBlocked(
   repo: string,
-  planFile: string,
-  options: { confirmed: boolean; timeoutMs?: number; keepWorktree?: boolean },
-): Promise<FixApplyResult> {
-  const planPath = path.resolve(repo, planFile);
-  const plan = readPlan(planPath);
+  plan: AuditFixPlan,
+  options: { confirmed: boolean },
+): FixApplyResult | null {
   if (!options.confirmed) {
     return blocked(plan, "Applying a fix plan changes files. Re-run with --yes after reviewing the plan.");
   }
@@ -112,133 +124,184 @@ export async function applyFixPlan(
   if (plan.patches.length === 0) {
     return blocked(plan, "The plan contains no patches.");
   }
+  return null;
+}
 
+function prepareWorktree(repo: string, plan: AuditFixPlan): WorktreeSetup {
   const root = safeExec("git", ["-C", repo, "rev-parse", "--show-toplevel"], repo, 10000);
   if (root.code !== 0) {
-    return blocked(plan, "Git could not confirm a repository root (not a repository, or git is unavailable); an isolated worktree cannot be created.");
+    return {
+      ok: false,
+      result: blocked(plan, "Git could not confirm a repository root (not a repository, or git is unavailable); an isolated worktree cannot be created."),
+    };
   }
   const top = root.stdout.trim();
   if (!samePath(top, repo)) {
-    return blocked(plan, "Run the fix workflow from the repository root (" + top + ").");
+    return { ok: false, result: blocked(plan, "Run the fix workflow from the repository root (" + top + ").") };
   }
 
   const verification = verificationPlan(repo);
   const worktree = path.join(repo, ".pitstop", "audit-worktrees", plan.planId.replace(/[^a-z0-9-]/gi, "").slice(0, 24));
   fs.mkdirSync(path.dirname(worktree), { recursive: true });
   if (fs.existsSync(worktree)) {
-    return blocked(plan, "The worktree for this plan already exists at " + worktree + ". Remove it or regenerate the plan.");
+    return {
+      ok: false,
+      result: blocked(plan, "The worktree for this plan already exists at " + worktree + ". Remove it or regenerate the plan."),
+    };
   }
   const add = safeExec("git", ["-C", repo, "worktree", "add", "--detach", worktree, "HEAD"], repo, 60000);
   if (add.code !== 0) {
-    return blocked(plan, "git worktree add failed: " + (add.stderr || add.stdout).slice(0, 800));
+    return { ok: false, result: blocked(plan, "git worktree add failed: " + (add.stderr || add.stdout).slice(0, 800)) };
   }
+  return { ok: true, worktree, verification };
+}
 
-  // A git worktree has tracked source only; node_modules and .venv are
-  // gitignored. Link node_modules when the source tree has it so verification
-  // runs against the same dependencies instead of failing with ENOENT.
-  const dependenciesLinked = linkNodeModules(repo, worktree);
-
-  try {
-  const applied: FixApplyResult["applied"] = [];
-  const skipped: FixApplyResult["skipped"] = [];
+function groupPatchesByFile(patches: PlannedPatch[]): Map<string, PlannedPatch[]> {
   const byFile = new Map<string, PlannedPatch[]>();
-  for (const patch of plan.patches) {
+  for (const patch of patches) {
     const list = byFile.get(patch.file) ?? [];
     list.push(patch);
     byFile.set(patch.file, list);
   }
+  return byFile;
+}
 
+function skipPatches(
+  skipped: FixApplyResult["skipped"],
+  patches: PlannedPatch[],
+  file: string,
+  reason: string,
+): void {
+  for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason });
+}
+
+function readPatchTarget(
+  worktree: string,
+  realWorktree: string,
+  file: string,
+): { absolute: string; content: string } | { reason: string } {
+  if (!safeRelative(file)) return { reason: "Path escapes the repository." };
+  const normalized = file.replace(/\\/g, "/").toLowerCase();
+  if (
+    normalized === ".git" ||
+    normalized.startsWith(".git/") ||
+    normalized === ".pitstop" ||
+    normalized.startsWith(".pitstop/")
+  ) {
+    return { reason: "Path targets protected repository state." };
+  }
+  const absolute = path.join(worktree, file);
+  if (!fs.existsSync(absolute)) return { reason: "File is not present at HEAD." };
+  if (!fs.statSync(absolute).isFile()) return { reason: "Path is not a regular file." };
+  const realTarget = fs.realpathSync(absolute);
+  if (realTarget !== realWorktree && !realTarget.startsWith(realWorktree + path.sep)) {
+    return { reason: "Path resolves outside the isolated worktree." };
+  }
+  const content = fs.readFileSync(absolute, "utf8");
+  if (content.includes("\0")) return { reason: "File appears to be binary." };
+  return { absolute, content };
+}
+
+function applyFileGroup(
+  worktree: string,
+  realWorktree: string,
+  file: string,
+  patches: PlannedPatch[],
+): { applied: FixApplyResult["applied"]; skipped: FixApplyResult["skipped"] } {
+  const applied: FixApplyResult["applied"] = [];
+  const skipped: FixApplyResult["skipped"] = [];
+  const target = readPatchTarget(worktree, realWorktree, file);
+  if ("reason" in target) {
+    skipPatches(skipped, patches, file, target.reason);
+    return { applied, skipped };
+  }
+  let content = target.content;
+  let fileApplied = 0;
+  const ordered = [...patches].sort((a, b) => b.startLine - a.startLine);
+  for (const patch of ordered) {
+    const result = applyPatchToContent(content, patch);
+    if (!result.ok) {
+      skipped.push({ findingId: patch.findingId, file, reason: result.reason });
+      continue;
+    }
+    content = result.content;
+    fileApplied += 1;
+    applied.push({ findingId: patch.findingId, file });
+  }
+  if (fileApplied > 0) fs.writeFileSync(target.absolute, content);
+  return { applied, skipped };
+}
+
+function applyPlanPatches(
+  worktree: string,
+  plan: AuditFixPlan,
+): { applied: FixApplyResult["applied"]; skipped: FixApplyResult["skipped"] } {
+  const applied: FixApplyResult["applied"] = [];
+  const skipped: FixApplyResult["skipped"] = [];
+  const byFile = groupPatchesByFile(plan.patches);
   const realWorktree = fs.realpathSync(worktree);
   for (const [file, patches] of byFile) {
-    if (!safeRelative(file)) {
-      for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason: "Path escapes the repository." });
-      continue;
-    }
-    const normalized = file.replace(/\\/g, "/");
-    const normalizedLower = normalized.toLowerCase();
-    if (
-      normalizedLower === ".git" ||
-      normalizedLower.startsWith(".git/") ||
-      normalizedLower === ".pitstop" ||
-      normalizedLower.startsWith(".pitstop/")
-    ) {
-      for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason: "Path targets protected repository state." });
-      continue;
-    }
-    const absolute = path.join(worktree, file);
-    if (!fs.existsSync(absolute)) {
-      for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason: "File is not present at HEAD." });
-      continue;
-    }
-    if (!fs.statSync(absolute).isFile()) {
-      for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason: "Path is not a regular file." });
-      continue;
-    }
-    const realTarget = fs.realpathSync(absolute);
-    if (realTarget !== realWorktree && !realTarget.startsWith(realWorktree + path.sep)) {
-      for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason: "Path resolves outside the isolated worktree." });
-      continue;
-    }
-    let content = fs.readFileSync(absolute, "utf8");
-    if (content.includes("\0")) {
-      for (const patch of patches) skipped.push({ findingId: patch.findingId, file, reason: "File appears to be binary." });
-      continue;
-    }
-    let fileApplied = 0;
-    const ordered = [...patches].sort((a, b) => b.startLine - a.startLine);
-    for (const patch of ordered) {
-      const result = applyPatchToContent(content, patch);
-      if (!result.ok) {
-        skipped.push({ findingId: patch.findingId, file, reason: result.reason });
-        continue;
-      }
-      content = result.content;
-      fileApplied += 1;
-      applied.push({ findingId: patch.findingId, file });
-    }
-    if (fileApplied > 0) fs.writeFileSync(absolute, content);
+    const result = applyFileGroup(worktree, realWorktree, file, patches);
+    applied.push(...result.applied);
+    skipped.push(...result.skipped);
   }
+  return { applied, skipped };
+}
 
-  if (applied.length === 0) {
-    const cleanup = safeExec("git", ["-C", repo, "worktree", "remove", "--force", worktree], repo, 30000);
-    return {
-      status: "blocked",
-      planId: plan.planId,
-      ...(cleanup.code === 0 ? {} : { worktree }),
-      applied,
-      skipped,
-      verification: [],
-      resolvedFingerprints: [],
-      regressions: [],
-      note:
-        "No patch matched the checked-out lines; nothing was applied and verification was not run." +
-        (cleanup.code === 0 ? " The empty worktree was removed." : " The empty worktree could not be removed automatically."),
-    };
-  }
+function noPatchesApplied(
+  repo: string,
+  plan: AuditFixPlan,
+  worktree: string,
+  applied: FixApplyResult["applied"],
+  skipped: FixApplyResult["skipped"],
+): FixApplyResult {
+  const cleanup = safeExec("git", ["-C", repo, "worktree", "remove", "--force", worktree], repo, 30000);
+  return {
+    status: "blocked",
+    planId: plan.planId,
+    ...(cleanup.code === 0 ? {} : { worktree }),
+    applied,
+    skipped,
+    verification: [],
+    resolvedFingerprints: [],
+    regressions: [],
+    note:
+      "No patch matched the checked-out lines; nothing was applied and verification was not run." +
+      (cleanup.code === 0 ? " The empty worktree was removed." : " The empty worktree could not be removed automatically."),
+  };
+}
 
+function skippedVerification(command: string): VerificationStep {
+  return {
+    name: command,
+    command,
+    status: "skipped",
+    code: -1,
+    durationMs: 0,
+    output:
+      "Not run: the isolated worktree has no installed node_modules (it is gitignored) and linking the source tree copy failed. Verification was not run rather than reported as a failure.",
+  };
+}
+
+async function runVerificationSteps(
+  verification: string[],
+  repo: string,
+  worktree: string,
+  dependenciesLinked: boolean,
+  timeoutMs: number,
+): Promise<VerificationStep[]> {
   const steps: VerificationStep[] = [];
   for (const command of verification) {
     if (!dependenciesLinked && /^(npm|npx|pnpm|yarn|bun)\b/.test(command) && fs.existsSync(path.join(repo, "package.json"))) {
-      steps.push({
-        name: command,
-        command,
-        status: "skipped",
-        code: -1,
-        durationMs: 0,
-        output:
-          "Not run: the isolated worktree has no installed node_modules (it is gitignored) and linking the source tree copy failed. Verification was not run rather than reported as a failure.",
-      });
+      steps.push(skippedVerification(command));
       continue;
     }
-    steps.push(await runVerification(command, worktree, options.timeoutMs ?? 180000));
+    steps.push(await runVerification(command, worktree, timeoutMs));
   }
+  return steps;
+}
 
-  let afterScore: number | undefined;
-  let resolvedFingerprints: string[] = [];
-  let regressions: FixApplyResult["regressions"] = [];
-  let note = "";
-  let compared = false;
-  let reAuditFailed = false;
+function copyAuditConfig(repo: string, worktree: string): void {
   // The isolated worktree has tracked source only. Carry over local audit
   // configuration so the re-audit uses the same suppressions and boundaries,
   // rather than reporting previously suppressed findings as regressions.
@@ -249,18 +312,64 @@ export async function applyFixPlan(
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
   }
+}
+
+function hasCompleteBaseline(repo: string, baseline: AuditReport | undefined): boolean {
+  if (
+    baseline === undefined ||
+    baseline.schemaVersion !== 1 ||
+    baseline.mode !== "deep"
+  ) {
+    return false;
+  }
+  if (typeof baseline.repo !== "string" || !samePath(baseline.repo, repo)) return false;
+  if (!Array.isArray(baseline.findings) || baseline.coverage === undefined) return false;
+  if (baseline.coverage.wholeRepository !== true) return false;
+  return Array.isArray(baseline.coverage.categoriesNotMeasured) && baseline.coverage.categoriesNotMeasured.length === 0;
+}
+
+function activeFingerprints(findings: AuditReport["findings"]): Set<string> {
+  return new Set(
+    findings
+      .filter((finding) => finding.lifecycle !== "suppressed")
+      .map((finding) => finding.fingerprint),
+  );
+}
+
+function compareWithBaseline(
+  baseline: AuditReport,
+  afterFindings: AuditReport["findings"],
+): { resolvedFingerprints: string[]; regressions: FixApplyResult["regressions"] } {
+  const beforeFingerprints = activeFingerprints(baseline.findings);
+  const afterActive = afterFindings.filter((finding) => finding.lifecycle !== "suppressed");
+  const afterFingerprints = new Set(afterActive.map((finding) => finding.fingerprint));
+  return {
+    resolvedFingerprints: [...beforeFingerprints].filter((fingerprint) => !afterFingerprints.has(fingerprint)),
+    regressions: afterActive
+      .filter((finding) => !beforeFingerprints.has(finding.fingerprint))
+      .slice(0, 20)
+      .map((finding) => ({ file: finding.location.file, title: finding.title, severity: finding.severity })),
+  };
+}
+
+function completeAfterAudit(after: Awaited<ReturnType<typeof runAudit>>): boolean {
+  return (
+    after.report.coverage.wholeRepository === true &&
+    Array.isArray(after.report.coverage.categoriesNotMeasured) &&
+    after.report.coverage.categoriesNotMeasured.length === 0
+  );
+}
+
+async function reauditWorktree(repo: string, worktree: string): Promise<ReauditResult> {
+  copyAuditConfig(repo, worktree);
   const baseline = readBaseline(repo);
-  const baselineComplete =
-    baseline !== undefined &&
-    baseline.schemaVersion === 1 &&
-    baseline.mode === "deep" &&
-    typeof baseline.repo === "string" &&
-    samePath(baseline.repo, repo) &&
-    Array.isArray(baseline.findings) &&
-    baseline.coverage !== undefined &&
-    baseline.coverage.wholeRepository === true &&
-    Array.isArray(baseline.coverage.categoriesNotMeasured) &&
-    baseline.coverage.categoriesNotMeasured.length === 0;
+  const baselineComplete = hasCompleteBaseline(repo, baseline);
+  const result: ReauditResult = {
+    resolvedFingerprints: [],
+    regressions: [],
+    note: "",
+    reAuditFailed: false,
+  };
   try {
     const after = await runAudit(worktree, {
       mode: "deep",
@@ -268,77 +377,109 @@ export async function applyFixPlan(
       useCache: false,
       persist: false,
     });
-    if (after.report.score.scored && after.report.score.overall !== null) afterScore = after.report.score.overall;
-    const afterComplete =
-      after.report.coverage.wholeRepository === true &&
-      Array.isArray(after.report.coverage.categoriesNotMeasured) &&
-      after.report.coverage.categoriesNotMeasured.length === 0;
+    if (after.report.score.scored && after.report.score.overall !== null) result.afterScore = after.report.score.overall;
+    const afterComplete = completeAfterAudit(after);
     if (baseline && baselineComplete && afterComplete) {
-      compared = true;
-      const beforeFingerprints = new Set(
-        baseline.findings
-          .filter((finding) => finding.lifecycle !== "suppressed")
-          .map((finding) => finding.fingerprint),
-      );
-      const afterActive = after.report.findings.filter((finding) => finding.lifecycle !== "suppressed");
-      const afterFingerprints = new Set(afterActive.map((finding) => finding.fingerprint));
-      resolvedFingerprints = [...beforeFingerprints].filter((fingerprint) => !afterFingerprints.has(fingerprint));
+      const comparison = compareWithBaseline(baseline, after.report.findings);
+      result.resolvedFingerprints = comparison.resolvedFingerprints;
       // Any new fingerprint is a regression, including low severity: a patch can
       // shift structure and introduce a new finding even when the headline score
       // rises. The list is capped for display, but its non-emptiness still fails
       // verification.
-      regressions = afterActive
-        .filter((finding) => !beforeFingerprints.has(finding.fingerprint))
-        .slice(0, 20)
-        .map((finding) => ({ file: finding.location.file, title: finding.title, severity: finding.severity }));
-      note = "Re-audit completed on the worktree and compared with the complete sealed baseline.";
+      result.regressions = comparison.regressions;
+      if (baseline.score.scored && baseline.score.overall !== null) result.beforeScore = baseline.score.overall;
+      result.note = "Re-audit completed on the worktree and compared with the complete sealed baseline.";
     } else if (!afterComplete) {
-      note =
+      result.note =
         "Re-audit completed on the worktree, but the re-audit was not a complete all-category view " +
         "(file budget, finding budget or an unavailable analyzer); resolved/regression comparison was skipped.";
     } else {
-      note =
+      result.note =
         "Re-audit completed on the worktree, but no comparable complete sealed all-category baseline " +
         "(same deep mode) was available; resolved/regression comparison was skipped rather than inferred " +
         "from an incomplete or differently scoped run.";
     }
   } catch (error) {
-    reAuditFailed = true;
-    note = "Patches were applied but the re-audit failed: " + (error as Error).message;
+    result.reAuditFailed = true;
+    result.note = "Patches were applied but the re-audit failed: " + (error as Error).message;
   }
+  return result;
+}
 
+function appliedStatus(
+  appliedCount: number,
+  steps: VerificationStep[],
+  reaudit: ReauditResult,
+): FixApplyResult["status"] {
+  if (appliedCount === 0) return "blocked";
   const failedVerification = steps.some((step) => step.status === "failed");
-  const status: FixApplyResult["status"] =
-    applied.length === 0
-      ? "blocked"
-      : failedVerification || reAuditFailed || regressions.length > 0
-        ? "failed"
-        : steps.some((step) => step.status === "passed")
-          ? "verified"
-          : "applied";
-  const cleanupError = options.keepWorktree ? null : removeWorktree(repo, worktree);
-  const baseNote = note || "No verification command ran; review the diff manually.";
+  if (failedVerification || reaudit.reAuditFailed || reaudit.regressions.length > 0) return "failed";
+  return steps.some((step) => step.status === "passed") ? "verified" : "applied";
+}
+
+function cleanupSuffix(cleanupError: string | null, keepWorktree: boolean | undefined): string {
+  if (cleanupError) return " The isolated worktree could not be removed automatically: " + cleanupError;
+  if (keepWorktree) return " The isolated worktree was kept because --keep-worktree was passed.";
+  return " The isolated worktree was removed.";
+}
+
+function buildAppliedResult(
+  plan: AuditFixPlan,
+  options: { keepWorktree?: boolean },
+  worktree: string,
+  applied: FixApplyResult["applied"],
+  skipped: FixApplyResult["skipped"],
+  steps: VerificationStep[],
+  reaudit: ReauditResult,
+  cleanupError: string | null,
+): FixApplyResult {
+  const baseNote = reaudit.note || "No verification command ran; review the diff manually.";
   return {
-    status,
+    status: appliedStatus(applied.length, steps, reaudit),
     planId: plan.planId,
     ...(options.keepWorktree ? { worktree } : {}),
     applied,
     skipped,
     verification: steps,
-    ...(afterScore !== undefined ? { afterScore } : {}),
-    ...(compared && baseline && baseline.score.scored && baseline.score.overall !== null
-      ? { beforeScore: baseline.score.overall }
-      : {}),
-    resolvedFingerprints,
-    regressions,
-    note:
-      baseNote +
-      (cleanupError
-        ? " The isolated worktree could not be removed automatically: " + cleanupError
-        : options.keepWorktree
-          ? " The isolated worktree was kept because --keep-worktree was passed."
-          : " The isolated worktree was removed."),
+    ...(reaudit.afterScore !== undefined ? { afterScore: reaudit.afterScore } : {}),
+    ...(reaudit.beforeScore !== undefined ? { beforeScore: reaudit.beforeScore } : {}),
+    resolvedFingerprints: reaudit.resolvedFingerprints,
+    regressions: reaudit.regressions,
+    note: baseNote + cleanupSuffix(cleanupError, options.keepWorktree),
   };
+}
+
+export async function applyFixPlan(
+  repo: string,
+  planFile: string,
+  options: { confirmed: boolean; timeoutMs?: number; keepWorktree?: boolean },
+): Promise<FixApplyResult> {
+  const planPath = path.resolve(repo, planFile);
+  const plan = readPlan(planPath);
+  const preflight = preflightBlocked(repo, plan, options);
+  if (preflight) return preflight;
+  const setup = prepareWorktree(repo, plan);
+  if (!setup.ok) return setup.result;
+  const { worktree, verification } = setup;
+
+  // A git worktree has tracked source only; node_modules and .venv are
+  // gitignored. Link node_modules when the source tree has it so verification
+  // runs against the same dependencies instead of failing with ENOENT.
+  const dependenciesLinked = linkNodeModules(repo, worktree);
+
+  try {
+    const { applied, skipped } = applyPlanPatches(worktree, plan);
+    if (applied.length === 0) return noPatchesApplied(repo, plan, worktree, applied, skipped);
+    const steps = await runVerificationSteps(
+      verification,
+      repo,
+      worktree,
+      dependenciesLinked,
+      options.timeoutMs ?? 180000,
+    );
+    const reaudit = await reauditWorktree(repo, worktree);
+    const cleanupError = options.keepWorktree ? null : removeWorktree(repo, worktree);
+    return buildAppliedResult(plan, options, worktree, applied, skipped, steps, reaudit, cleanupError);
   } finally {
     // The isolated worktree is never allowed to accumulate: it is removed on
     // success, failure and thrown errors unless --keep-worktree was explicit.
@@ -498,64 +639,64 @@ function removeWorktree(repo: string, worktree: string): string | null {
   return result.code === 0 ? null : (result.stderr || result.stdout).trim().slice(0, 500) || "git worktree remove failed";
 }
 
+interface CommandState {
+  current: string;
+  quote: "'" | "\"" | null;
+}
+
+function stepQuoted(text: string, index: number, state: CommandState): number {
+  const char = text[index]!;
+  if (char === state.quote) {
+    state.quote = null;
+    return index;
+  }
+  if (char === "\\" && state.quote === "\"" && /["\\]/.test(text[index + 1] ?? "")) {
+    state.current += text[index + 1] ?? "";
+    return index + 1;
+  }
+  state.current += char;
+  return index;
+}
+
+function stepUnquoted(text: string, index: number, state: CommandState, args: string[]): number {
+  const char = text[index]!;
+  if (char === "'" || char === "\"") {
+    state.quote = char;
+    return index;
+  }
+  if (char === "\\") {
+    const following = text[index + 1] ?? "";
+    // Escapes are only meaningful for whitespace and quotes; keep Windows
+    // paths such as C:\temp intact.
+    if (following && /[\s"'\\]/.test(following)) {
+      state.current += following;
+      return index + 1;
+    }
+    state.current += char;
+    return index;
+  }
+  if (/\s/.test(char)) {
+    if (state.current) {
+      args.push(state.current);
+      state.current = "";
+    }
+    return index;
+  }
+  state.current += char;
+  return index;
+}
+
 /** Split a command without a shell; quoted arguments stay one argv entry. */
 export function splitCommand(command: string): string[] | null {
   const args: string[] = [];
   const text = command.trim();
-  let current = "";
-  let quote: "'" | "\"" | null = null;
+  const state: CommandState = { current: "", quote: null };
   for (let index = 0; index < text.length; index++) {
-    const char = text[index]!;
-    if (quote) {
-      if (char === quote) {
-        quote = null;
-      } else if (char === "\\" && quote === "\"" && /["\\]/.test(text[index + 1] ?? "")) {
-        current += text[++index];
-      } else {
-        current += char;
-      }
-      continue;
-    }
-    if (char === "'" || char === "\"") {
-      quote = char;
-      continue;
-    }
-    if (char === "\\") {
-      const following = text[index + 1] ?? "";
-      // Escapes are only meaningful for whitespace and quotes; keep Windows
-      // paths such as C:\temp intact.
-      if (following && /[\s"'\\]/.test(following)) {
-        current += following;
-        index++;
-      } else {
-        current += char;
-      }
-      continue;
-    }
-    if (/\s/.test(char)) {
-      if (current) {
-        args.push(current);
-        current = "";
-      }
-      continue;
-    }
-    current += char;
+    index = state.quote ? stepQuoted(text, index, state) : stepUnquoted(text, index, state, args);
   }
-  if (quote) return null;
-  if (current) args.push(current);
+  if (state.quote) return null;
+  if (state.current) args.push(state.current);
   return args;
-}
-
-function samePath(left: string, right: string): boolean {
-  try {
-    const a = fs.realpathSync.native(left);
-    const b = fs.realpathSync.native(right);
-    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-  } catch {
-    const a = path.resolve(left);
-    const b = path.resolve(right);
-    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-  }
 }
 
 function safeRelative(file: string): boolean {

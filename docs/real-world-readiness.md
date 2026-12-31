@@ -102,6 +102,39 @@ command.
 Record the repository, commit, command, duration and false-positive count. That record is
 more useful than a star count.
 
+## Dynamic pen controls and trust hardening
+
+- Dynamic probes use a deterministic canary/marker derived from a seed
+  (`--seed`, `PITSTOP_PEN_SEED`, default `pitstop`) so repeated runs can be
+  compared. The seed is persisted; credential values are never persisted, only
+  `authConfigured`.
+- Protected routes can be reached by supplying `--auth` / `--cookie` or
+  `PITSTOP_PEN_AUTHORIZATION` / `PITSTOP_PEN_COOKIE`. The unauthenticated baseline
+  probe still runs first so missing-auth findings remain observable. Prefer
+  environment variables on shared machines so credentials do not land in shell
+  history or process listings.
+- The sandbox still runs inside the isolated container and attempts cleanup with
+  a bounded kill plus awaited proxy shutdown. It is not a guarantee against a
+  hostile process keeping OS resources open.
+- Gate evidence evaluation treats a malformed sealed document as `CHEAT` rather
+  than crashing, and `--require-signature` requires the nested signature status
+  to be verified.
+
+## Distribution and adoption evidence
+
+`npm run adoption:check` verifies package metadata, README entry points, the
+built CLI version and the actual `npm pack --dry-run` file list (required files
+present, local state and `.env*` excluded). See [`docs/adoption.md`](adoption.md)
+for the manual fresh-install smoke and the case-study protocol. The check proves
+packaging consistency, not that users have adopted the tool.
+
+## Product focus (feature-preserving ideas)
+
+[`docs/product-focus.md`](product-focus.md) lists additive packaging/workflow
+ideas — review packets, policy profiles, guided next actions, evidence timeline
+and MCP playbooks. None remove or weaken existing analyzers, proofs or gate
+semantics.
+
 ## What stronger evidence would look like
 
 - A reproducible benchmark on a random, version-pinned sample of public repositories.

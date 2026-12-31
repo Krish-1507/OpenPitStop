@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { runFlow, renderFlowStages } from "../verify/flow.js";
 import { renderGateMatrix } from "../verify/gateMatrix.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * `pitstop flow` — the full pipeline in one command:
@@ -49,38 +50,38 @@ export const flow = new Command("flow")
     });
 
     console.log(
-      boxen(renderFlowStages(stages), {
+      redactText(boxen(renderFlowStages(stages), {
         title: " PIPELINE STAGES ",
         titleAlignment: "center",
         borderStyle: "round",
         padding: 1,
         borderColor: "cyan",
-      }),
+      })),
     );
 
     console.log(
-      boxen(renderGateMatrix(decision), {
+      redactText(boxen(renderGateMatrix(decision), {
         title: " OPENPITSTOP GATE ",
         titleAlignment: "center",
         borderStyle: "double",
         padding: 1,
         borderColor: gateExit === 0 ? "green" : gateExit >= 2 ? "red" : "yellow",
-      }),
+      })),
     );
     if (decision.reasons.length) {
-      for (const r of decision.reasons) console.log(r.startsWith("⚠") ? chalk.yellow(r) : chalk.red(`✗ ${r}`));
+      for (const r of decision.reasons) console.log(redactText(r.startsWith("⚠") ? chalk.yellow(r) : chalk.red(`✗ ${r}`)));
       console.log("");
     }
 
     const vColor = verdict === "VERIFIED" ? chalk.green : verdict === "UNPROVEN" ? chalk.yellow : chalk.red;
     console.log(
-      boxen(`${chalk.bold("FINAL VERDICT:")} ${vColor(chalk.bold(verdict))}\n\n${chalk.dim("full chain: pitstop explain")}`, {
+      redactText(boxen(`${chalk.bold("FINAL VERDICT:")} ${vColor(chalk.bold(verdict))}\n\n${chalk.dim("full chain: pitstop explain")}`, {
         title: " FLOW VERDICT ",
         titleAlignment: "center",
         borderStyle: "double",
         padding: 1,
         borderColor: gateExit === 0 ? "green" : gateExit >= 2 ? "red" : "yellow",
-      }),
+      })),
     );
 
     process.exitCode = gateExit;

@@ -3,6 +3,7 @@ import chalk from "chalk";
 import path from "node:path";
 import { analyzeLanguages } from "../languages/index.js";
 import type { LanguageAnalysis } from "../languages/types.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 export function renderLanguageAnalysis(analysis: LanguageAnalysis): string {
   const lines: string[] = [];
@@ -56,8 +57,8 @@ export const languages = new Command("languages")
     const repo = path.resolve(repoArg);
     const analysis = await analyzeLanguages(repo);
     if (opts.json) {
-      console.log(JSON.stringify(analysis, null, 2));
+      console.log(JSON.stringify(redactDeep(analysis), null, 2));
       return;
     }
-    console.log(renderLanguageAnalysis(analysis));
+    console.log(redactText(renderLanguageAnalysis(analysis)));
   });

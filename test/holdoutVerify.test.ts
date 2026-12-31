@@ -9,14 +9,12 @@ import {
   sealHoldoutResults,
   checkHoldoutEvidence,
   loadHoldoutSuite,
-  hashSuiteFiles,
 } from "../src/verify/holdout.js";
+import { hashSuiteFiles } from "../src/verify/suiteHash.js";
 import { gateOutcome } from "../src/commands/gate.js";
-import { seal } from "../src/evidence.js";
-
-function git(repo: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-}
+import { fakeOutcome } from "./helpers/gateOutcome.js";
+import { commitFile as commit, git } from "./helpers/initRepo.js";
+import { writeSealedGateReport } from "./helpers/sealedReport.js";
 
 const CALC_GOOD = `export function grade(score) {
   return score >= 50 ? "pass" : "fail";
@@ -94,13 +92,6 @@ function makeSuite(dir: string, checkCommand = "node --test holdout/calc.holdout
   fs.writeFileSync(path.join(suite, "holdout.json"), MANIFEST(checkCommand));
   fs.writeFileSync(path.join(suite, "calc.holdout.test.mjs"), HOLDOUT_TEST);
   return suite;
-}
-
-function commit(repo: string, file: string, content: string, msg: string): string {
-  fs.writeFileSync(path.join(repo, file), content);
-  execSync("git add -A", { cwd: repo });
-  execSync(`git commit -q -m "${msg}" --allow-empty`, { cwd: repo });
-  return git(repo, "rev-parse HEAD");
 }
 
 test("1 — candidate passes visible tests and holdout (baseline discriminates) → HOLDOUT_PASS", async () => {
@@ -286,34 +277,8 @@ test("11 — suite hash covers the manifest and files (version/hash recorded)", 
 
 // ---- gate integration
 
-function fakeOutcome(repo: string): any {
-  return {
-    repo,
-    missingBaseline: false,
-    stale: false,
-    risk: "Low",
-    blocked: false,
-    integrity: { verdict: "CLEAN", findings: [], summary: { confirmed: 0, suspicious: 0, total: 0 } },
-    evidence: { status: "verified", digest: "x" },
-    current: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    baseline: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    deltas: {},
-    baselineScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    currentScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    scoreDelta: 0,
-    exitCode: 0,
-  };
-}
-
 function writeHoldoutSummary(repo: string, verdict: string): string {
-  const dir = path.join(repo, ".pitstop");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "holdout-test.json");
-  fs.writeFileSync(
-    file,
-    JSON.stringify(seal({ timestamp: new Date().toISOString(), repo, verdict, reasons: [] }, `holdout summary ${repo}`), null, 2),
-  );
-  return file;
+  return writeSealedGateReport(repo, "holdout-test.json", "holdout summary", verdict);
 }
 
 test("12 — gate: visible PASS + holdout FAIL → hard block (NOT VERIFIED)", () => {

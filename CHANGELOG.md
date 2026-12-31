@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Committed `.pitstop/suppressions.json` and `.pitstop/audit-suppress.json` so this
+  repository's intentional fixtures and by-design patterns are excluded from its own
+  score without weakening the rules for user code. Findings are fingerprint-scoped and
+  every entry carries a written reason.
+
+### Changed
+
+- Hardened the static security scanner: command-injection matching is now line-scoped
+  and ignores `execFileSync` (argv-safe by construction), and cache/repro-id hashing is
+  no longer reported as a weak-hash finding. `pitstop drive` resolves agent binaries with
+  `execFileSync` instead of a shell string.
+- Broken the remaining dependency cycles without changing behavior: holdout hashing
+  moved to `src/verify/suiteHash.ts`, finding types to `src/findings/types.ts`, and the
+  candidate context to `src/candidateContext.ts`. `pitstop scan` now reports 0 circular
+  imports.
+- Relicensed from MIT to Apache-2.0. Added a `NOTICE` file, switched the
+  `package.json` SPDX identifier to `Apache-2.0`, and updated the README badge,
+  footer and launch copy. Releases published before this change remain available
+  under their original MIT terms.
+
 ## [1.15.0] - 2026-12-05
 
 ### Added

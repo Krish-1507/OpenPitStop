@@ -4,11 +4,13 @@ import boxen from "boxen";
 import path from "node:path";
 import fs from "node:fs";
 import { resolveFinding, type ReproFinding } from "../repro/ids.js";
+import { loadLatestScan } from "../scanStore.js";
 import { loadProofs } from "../report/format.js";
 import { relevantEntriesForFiles, type MemoryEntry } from "../memory/store.js";
 import { loadPenLatest, resolvePenFinding } from "../pen/store.js";
 import type { PenFinding } from "../pen/types.js";
 import type { ScanResult, Cluster } from "../analyzers/types.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * `pitstop inspect <finding-id>` — deep dive on a single finding.
@@ -17,16 +19,6 @@ import type { ScanResult, Cluster } from "../analyzers/types.js";
  * test exists, and the memory OpenPitStop has about the files involved. One
  * command from the scan box to a fully actionable picture.
  */
-
-function latestScan(repo: string): ScanResult | null {
-  const p = path.join(repo, ".pitstop", "scan-latest.json");
-  if (!fs.existsSync(p)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(p, "utf8")) as ScanResult;
-  } catch {
-    return null;
-  }
-}
 
 function severityPaint(sev: string): (t: string) => string {
   switch (sev) {
@@ -159,13 +151,13 @@ function renderPenInspect(repo: string, f: PenFinding): void {
     chalk.dim(`next: ${chalk.cyan(`pitstop repro ${f.id}`)} captures this as a permanent failing-then-passing test`),
   );
   console.log(
-    boxen(lines.join("\n"), {
+    redactText(boxen(lines.join("\n"), {
       title: ` PITSTOP — Inspect ${f.id} `,
       titleAlignment: "center",
       borderStyle: "round",
       padding: 1,
       borderColor: paint === chalk.red ? "red" : paint === chalk.yellow ? "yellow" : "cyan",
-    }),
+    })),
   );
 }
 
@@ -183,7 +175,7 @@ export const inspect = new Command("inspect")
       return;
     }
 
-    const result = latestScan(repo);
+    const result = loadLatestScan(repo);
     const penResult = loadPenLatest(repo);
     if (!result && !penResult) {
       console.log(
@@ -335,12 +327,12 @@ export const inspect = new Command("inspect")
     }
 
     console.log(
-      boxen(lines.join("\n"), {
+      redactText(boxen(lines.join("\n"), {
         title: ` PITSTOP — Inspect ${id} `,
         titleAlignment: "center",
         borderStyle: "round",
         padding: 1,
         borderColor: paint === chalk.red ? "red" : paint === chalk.yellow ? "yellow" : "cyan",
-      }),
+      })),
     );
   });

@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { writeJsonAtomic } from "../jsonFile.js";
 import type { DismissedFinding, ScanIssue, ScanResult } from "../analyzers/types.js";
 import { globMatches } from "../understand/index.js";
 import { findingFingerprint } from "./schema.js";
 import { findingIdFor } from "../repro/ids.js";
+import { relativePath } from "../relativePath.js";
 
 export type SuppressionKind = "false-positive" | "accepted-risk" | "suppressed";
 
@@ -66,11 +68,7 @@ export function loadSuppressions(repo: string): SuppressionDocument {
 }
 
 function save(repo: string, doc: SuppressionDocument): void {
-  const file = suppressionsPath(repo);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(doc, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  writeJsonAtomic(suppressionsPath(repo), doc);
 }
 
 export function isSuppressionActive(entry: Suppression, now = Date.now()): boolean {
@@ -147,11 +145,6 @@ interface Candidate {
   references?: string[];
 }
 
-function relativeFile(repo: string, file?: string): string | undefined {
-  if (!file) return undefined;
-  return (path.isAbsolute(file) ? path.relative(repo, file) : file).replace(/\\/g, "/");
-}
-
 function match(repo: string, candidate: Candidate, entry: Suppression): boolean {
   if (!isSuppressionActive(entry)) return false;
   if (entry.findingId) {
@@ -162,7 +155,7 @@ function match(repo: string, candidate: Candidate, entry: Suppression): boolean 
   const rule = candidate.category ?? candidate.type;
   if (entry.rule !== rule && entry.rule !== candidate.type) return false;
   if (!entry.path) return true;
-  const file = relativeFile(repo, candidate.file);
+  const file = relativePath(repo, candidate.file);
   return Boolean(file && globMatches(entry.path, file));
 }
 
@@ -262,6 +255,22 @@ export function applySuppressions(repoInput: string, result: ScanResult): ScanRe
   result.reliability.raceSmells = filterIssues(result.reliability.raceSmells, "reliability");
   result.devex.unusedExports = filterIssues(result.devex.unusedExports, "devex");
 
+  result.devex.duplicateFunctions = result.devex.duplicateFunctions.filter((duplicate) => {
+    const file = duplicate.files[0]?.file;
+    const description = `near-identical function bodies (${(duplicate.similarity * 100).toFixed(0)}% similar, ${duplicate.lines} lines): ${duplicate.name}`;
+    const id = duplicate.id;
+    const entry = entries.find((candidate) => match(repo, {
+      id, source: "devex", type: "duplicate-function", category: "devex",
+      description, file, fingerprint: id,
+    }, candidate));
+    if (!entry) return true;
+    result.dismissed!.push(dismiss(repo, {
+      id, source: "devex", type: "duplicate-function", category: "devex",
+      description, file, line: duplicate.files[0]?.line, fingerprint: id,
+    }, entry, "medium"));
+    return false;
+  });
+
   result.reliability.flakyTests = result.reliability.flakyTests.filter((flake) => {
     if (!flake.id) return true;
     const description = `flaky test (outcome changed across ${result.reliability.runs} runs): ${flake.name}`;
@@ -278,7 +287,7 @@ export function applySuppressions(repoInput: string, result: ScanResult): ScanRe
   });
 
   result.dependencyGraph.circular = result.dependencyGraph.circular.filter((cycle) => {
-    const files = cycle.map((file) => relativeFile(repo, file) ?? file);
+    const files = cycle.map((file) => relativePath(repo, file) ?? file);
     const id = `graph-${crypto.createHash("sha1").update(["graph", "circular", cycle[0], files.join(" → ")].join("|")).digest("hex").slice(0, 8)}`;
     const entry = entries.find((candidate) => match(repo, {
       id, source: "graph", type: "circular", description: `circular dependency: ${files.join(" → ")}`,

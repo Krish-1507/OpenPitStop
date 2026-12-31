@@ -9,14 +9,14 @@
 
 [![npm version](https://img.shields.io/npm/v/openpitstop)](https://www.npmjs.com/package/openpitstop)
 [![CI](https://github.com/Krish-1507/OpenPitStop/actions/workflows/ci.yml/badge.svg)](https://github.com/Krish-1507/OpenPitStop/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 Working code can still be wrong for the system. A change can pass a test while bypassing
 authentication, crossing a module boundary, weakening an assertion, or breaking a real user
 flow. PitStop makes those questions part of a repeatable workflow, with inspectable evidence
 and explicit `UNPROVEN` results when the checks cannot establish an answer.
 
-**Local CLI · Bring your own coding agent · No PitStop account · No telemetry · MIT**
+**Local CLI · Bring your own coding agent · No PitStop account · No telemetry · Apache-2.0**
 
 > **Project status:** OpenPitStop is young and maintained by one contributor. The demo below is an onboarding aid, not field evidence. Read the [reality check](#reality-check) before adopting it for a production gate.
 
@@ -612,4 +612,4 @@ If PitStop catches a real failure, share the minimal reproduction and its eviden
 [Star the project](https://github.com/Krish-1507/OpenPitStop) or
 [open an issue](https://github.com/Krish-1507/OpenPitStop/issues).
 
-[MIT License](LICENSE) · Built by **Krish J**
+[Apache-2.0 License](LICENSE) · Built by **Krish J**

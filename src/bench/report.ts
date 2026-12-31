@@ -32,35 +32,31 @@ function findingsLine(result: ScenarioResult): string {
   return shown.length ? shown.join(", ") : chalk.dim("none");
 }
 
-export function renderBenchReport(report: BenchReport): string {
-  const lines: string[] = [];
-  const summary = report.summary;
-  const root = path.relative(process.cwd(), report.root) || ".";
-  lines.push(chalk.bold("OpenPitStop detection benchmark"));
-  lines.push(chalk.dim(`${root} · ${report.coverage} · ${plural(summary.scenarios, "scenario")} · ${summary.durationMs} ms`));
-  lines.push("");
-
+function pushVulnerableSummary(lines: string[], summary: BenchReport["summary"]): void {
   lines.push(`${chalk.bold("Vulnerable fixtures")} (${summary.pairs.length} pair(s))`);
   lines.push(`  expected ${summary.expectedFindings} · detected ${summary.detectedFindings} · missed ${summary.missedFindings}`);
   lines.push(`  precision ${chalk.bold(pct(summary.precision))} (${ratio(summary)}) · recall ${chalk.bold(pct(summary.recall))}`);
   if (summary.falsePasses) lines.push(chalk.red(`  ${plural(summary.falsePasses, "fixture")} produced no finding at all — a clean verdict on a known-vulnerable repo`));
   if (summary.partialScenarios.length) lines.push(chalk.yellow(`  partial: ${summary.partialScenarios.join(", ")}`));
   lines.push("");
+}
 
-  if (summary.pairs.length) {
-    lines.push(chalk.bold("Pairs (vulnerable ↔ fixed)"));
-    for (const pair of summary.pairs) {
-      const mark =
-        pair.status === "discriminating"
-          ? chalk.green("✔ detected, fixed quiet")
-          : pair.status === "inconclusive"
-            ? chalk.yellow("inconclusive")
-            : chalk.red(pair.status);
-      lines.push(`  ${pair.vulnerable} ↔ ${pair.fixed} ${chalk.dim("—")} ${mark}`);
-    }
-    lines.push("");
+function pairMark(status: BenchReport["summary"]["pairs"][number]["status"]): string {
+  if (status === "discriminating") return chalk.green("✔ detected, fixed quiet");
+  if (status === "inconclusive") return chalk.yellow("inconclusive");
+  return chalk.red(status);
+}
+
+function pushPairsSection(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.pairs.length) return;
+  lines.push(chalk.bold("Pairs (vulnerable ↔ fixed)"));
+  for (const pair of summary.pairs) {
+    lines.push(`  ${pair.vulnerable} ↔ ${pair.fixed} ${chalk.dim("—")} ${pairMark(pair.status)}`);
   }
+  lines.push("");
+}
 
+function pushScenarioRows(lines: string[], report: BenchReport): void {
   lines.push(chalk.bold("Scenarios"));
   const width = Math.max(...report.scenarios.map((scenario) => scenario.id.length));
   for (const scenario of report.scenarios) {
@@ -70,47 +66,73 @@ export function renderBenchReport(report: BenchReport): string {
     );
   }
   lines.push("");
+}
 
-  if (summary.skipped.length) {
-    lines.push(chalk.bold("Not measured (skipped coverage)") + chalk.dim(` ${summary.skipped.length}`));
-    for (const skipped of summary.skipped) lines.push(`  ${chalk.yellow("•")} ${skipped.id} ${chalk.dim(`(${skipped.stack})`)} ${chalk.dim(skipped.reason)}`);
-    lines.push("");
-  }
+function pushSkippedBench(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.skipped.length) return;
+  lines.push(chalk.bold("Not measured (skipped coverage)") + chalk.dim(` ${summary.skipped.length}`));
+  for (const skipped of summary.skipped) lines.push(`  ${chalk.yellow("•")} ${skipped.id} ${chalk.dim(`(${skipped.stack})`)} ${chalk.dim(skipped.reason)}`);
+  lines.push("");
+}
 
-  if (summary.knownMisses.length || summary.outdatedKnownMisses.length) {
-    lines.push(chalk.bold("Documented misses"));
-    for (const miss of summary.knownMisses) lines.push(`  ${chalk.dim("·")} ${miss} ${chalk.dim("expected to be missed; recorded limit")}`);
-    for (const stale of summary.outdatedKnownMisses) lines.push(`  ${chalk.yellow("!")} ${stale} ${chalk.yellow("now detected — update the fixture and this document")}`);
-    lines.push("");
-  }
+function pushKnownMisses(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.knownMisses.length && !summary.outdatedKnownMisses.length) return;
+  lines.push(chalk.bold("Documented misses"));
+  for (const miss of summary.knownMisses) lines.push(`  ${chalk.dim("·")} ${miss} ${chalk.dim("expected to be missed; recorded limit")}`);
+  for (const stale of summary.outdatedKnownMisses) lines.push(`  ${chalk.yellow("!")} ${stale} ${chalk.yellow("now detected — update the fixture and this document")}`);
+  lines.push("");
+}
 
-  if (summary.knownFalsePositives.length || summary.staleFalsePositives.length) {
-    lines.push(chalk.bold("Documented false positives") + chalk.dim(" (kept out of precision)"));
-    for (const found of summary.knownFalsePositives) lines.push(`  ${chalk.dim("·")} ${found} ${chalk.dim("reported by design; recorded limit")}`);
-    for (const stale of summary.staleFalsePositives) lines.push(`  ${chalk.yellow("!")} ${stale} ${chalk.yellow("no longer reported — the rule or fixture changed; update it")}`);
-    lines.push("");
-  }
+function pushKnownFalsePositives(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.knownFalsePositives.length && !summary.staleFalsePositives.length) return;
+  lines.push(chalk.bold("Documented false positives") + chalk.dim(" (kept out of precision)"));
+  for (const found of summary.knownFalsePositives) lines.push(`  ${chalk.dim("·")} ${found} ${chalk.dim("reported by design; recorded limit")}`);
+  for (const stale of summary.staleFalsePositives) lines.push(`  ${chalk.yellow("!")} ${stale} ${chalk.yellow("no longer reported — the rule or fixture changed; update it")}`);
+  lines.push("");
+}
 
-  if (summary.noise) {
-    const categories = [
-      ...new Set(
-        report.scenarios
-          .filter((scenario) => scenario.kind === "fixed" || scenario.kind === "benign")
-          .flatMap((scenario) => scenario.noise),
-      ),
-    ].sort();
-    lines.push(`${chalk.bold("Other findings on clean fixtures")} ${summary.noise} ${chalk.dim(`(${categories.join(", ")} — shown, not scored)`)}`);
-    lines.push("");
-  }
+function pushNoiseSection(lines: string[], report: BenchReport): void {
+  const summary = report.summary;
+  if (!summary.noise) return;
+  const categories = [
+    ...new Set(
+      report.scenarios
+        .filter((scenario) => scenario.kind === "fixed" || scenario.kind === "benign")
+        .flatMap((scenario) => scenario.noise),
+    ),
+  ].sort();
+  lines.push(`${chalk.bold("Other findings on clean fixtures")} ${summary.noise} ${chalk.dim(`(${categories.join(", ")} — shown, not scored)`)}`);
+  lines.push("");
+}
 
-  if (summary.crashes.length) {
-    lines.push(chalk.bold(chalk.red("Crashes")));
-    for (const crash of summary.crashes) lines.push(`  ${crash.id}: ${crash.error}`);
-    lines.push("");
-  }
+function pushCrashSection(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.crashes.length) return;
+  lines.push(chalk.bold(chalk.red("Crashes")));
+  for (const crash of summary.crashes) lines.push(`  ${crash.id}: ${crash.error}`);
+  lines.push("");
+}
 
+function pushBenchLimits(lines: string[], report: BenchReport): void {
   lines.push(chalk.dim("Limits:"));
   for (const limit of report.limits) lines.push(chalk.dim(`  - ${limit}`));
+}
+
+export function renderBenchReport(report: BenchReport): string {
+  const lines: string[] = [];
+  const summary = report.summary;
+  const root = path.relative(process.cwd(), report.root) || ".";
+  lines.push(chalk.bold("OpenPitStop detection benchmark"));
+  lines.push(chalk.dim(`${root} · ${report.coverage} · ${plural(summary.scenarios, "scenario")} · ${summary.durationMs} ms`));
+  lines.push("");
+  pushVulnerableSummary(lines, summary);
+  pushPairsSection(lines, summary);
+  pushScenarioRows(lines, report);
+  pushSkippedBench(lines, summary);
+  pushKnownMisses(lines, summary);
+  pushKnownFalsePositives(lines, summary);
+  pushNoiseSection(lines, report);
+  pushCrashSection(lines, summary);
+  pushBenchLimits(lines, report);
   return lines.join("\n");
 }
 
@@ -123,10 +145,8 @@ function kindCounts(scenarios: ScenarioResult[]): string {
   return counts.join(", ");
 }
 
-export function renderBenchMarkdown(report: BenchReport): string {
+function pushMarkdownSummary(lines: string[], report: BenchReport, root: string): void {
   const summary = report.summary;
-  const root = path.relative(process.cwd(), report.root) || ".";
-  const lines: string[] = [];
   lines.push("## Measured result", "");
   lines.push(`- **Fixtures**: ${summary.scenarios} — ${kindCounts(report.scenarios)}`);
   lines.push(`- **Expected findings**: ${summary.expectedFindings}; detected ${summary.detectedFindings}; missed ${summary.missedFindings}`);
@@ -138,47 +158,71 @@ export function renderBenchMarkdown(report: BenchReport): string {
   lines.push(`- **Coverage**: ${report.coverage}; other stacks are reported as skipped`);
   lines.push("- **Reproduce**: `pitstop bench` — fixtures live in `" + root + "/scenarios/<id>/`");
   lines.push("");
+}
 
+function scenarioFindingsMarkdown(scenario: ScenarioResult): string {
+  const findings = [...new Set(scenario.reported.map((finding) => finding.category))].join(", ");
+  if (findings) return findings;
+  return scenario.verdict === "skipped" ? "not measured" : "none";
+}
+
+function pushMarkdownScenarios(lines: string[], report: BenchReport): void {
   lines.push("### Scenarios", "");
   lines.push("| Scenario | Kind | Stack | Verdict | Findings | ms |");
   lines.push("|---|---|---|---|---|---|");
   for (const scenario of report.scenarios) {
-    const findings = [...new Set(scenario.reported.map((finding) => finding.category))].join(", ") || (scenario.verdict === "skipped" ? "not measured" : "none");
-    lines.push(`| ${scenario.id} | ${scenario.kind} | ${scenario.stack} | ${scenario.verdict} | ${findings} | ${scenario.durationMs} |`);
+    lines.push(`| ${scenario.id} | ${scenario.kind} | ${scenario.stack} | ${scenario.verdict} | ${scenarioFindingsMarkdown(scenario)} | ${scenario.durationMs} |`);
   }
   lines.push("");
+}
 
-  if (summary.pairs.length) {
-    lines.push("### Pairs", "");
-    lines.push("| Vulnerable fixture | Fixed fixture | Result |");
-    lines.push("|---|---|---|");
-    for (const pair of summary.pairs) lines.push(`| ${pair.vulnerable} | ${pair.fixed} | ${pair.status} |`);
-    lines.push("");
-  }
+function pushMarkdownPairs(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.pairs.length) return;
+  lines.push("### Pairs", "");
+  lines.push("| Vulnerable fixture | Fixed fixture | Result |");
+  lines.push("|---|---|---|");
+  for (const pair of summary.pairs) lines.push(`| ${pair.vulnerable} | ${pair.fixed} | ${pair.status} |`);
+  lines.push("");
+}
 
+function pushMarkdownNotMeasured(lines: string[], summary: BenchReport["summary"]): void {
   lines.push("### Not measured", "");
-  if (!summary.skipped.length) lines.push("None: every fixture ran against a covered stack.");
-  else {
+  if (!summary.skipped.length) {
+    lines.push("None: every fixture ran against a covered stack.");
+  } else {
     lines.push("| Fixture | Stack | Why |");
     lines.push("|---|---|---|");
     for (const skipped of summary.skipped) lines.push(`| ${skipped.id} | ${skipped.stack} | ${skipped.reason} |`);
   }
   lines.push("");
+}
 
-  if (summary.knownMisses.length || summary.outdatedKnownMisses.length) {
-    lines.push("### Documented misses", "");
-    for (const miss of summary.knownMisses) lines.push(`- \`${miss}\` — expected to be missed; this is a recorded limit, not a pass.`);
-    for (const stale of summary.outdatedKnownMisses) lines.push(`- \`${stale}\` — now detected; update the fixture and this document.`);
-    lines.push("");
-  }
+function pushMarkdownKnownMisses(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.knownMisses.length && !summary.outdatedKnownMisses.length) return;
+  lines.push("### Documented misses", "");
+  for (const miss of summary.knownMisses) lines.push(`- \`${miss}\` — expected to be missed; this is a recorded limit, not a pass.`);
+  for (const stale of summary.outdatedKnownMisses) lines.push(`- \`${stale}\` — now detected; update the fixture and this document.`);
+  lines.push("");
+}
 
-  if (summary.knownFalsePositives.length || summary.staleFalsePositives.length) {
-    lines.push("### Documented false positives", "");
-    for (const found of summary.knownFalsePositives) lines.push(`- \`${found}\` — reported by design; kept out of precision rather than hidden.`);
-    for (const stale of summary.staleFalsePositives) lines.push(`- \`${stale}\` — no longer reported; the rule or fixture changed, update it.`);
-    lines.push("");
-  }
+function pushMarkdownKnownFalsePositives(lines: string[], summary: BenchReport["summary"]): void {
+  if (!summary.knownFalsePositives.length && !summary.staleFalsePositives.length) return;
+  lines.push("### Documented false positives", "");
+  for (const found of summary.knownFalsePositives) lines.push(`- \`${found}\` — reported by design; kept out of precision rather than hidden.`);
+  for (const stale of summary.staleFalsePositives) lines.push(`- \`${stale}\` — no longer reported; the rule or fixture changed, update it.`);
+  lines.push("");
+}
 
+export function renderBenchMarkdown(report: BenchReport): string {
+  const summary = report.summary;
+  const root = path.relative(process.cwd(), report.root) || ".";
+  const lines: string[] = [];
+  pushMarkdownSummary(lines, report, root);
+  pushMarkdownScenarios(lines, report);
+  pushMarkdownPairs(lines, summary);
+  pushMarkdownNotMeasured(lines, summary);
+  pushMarkdownKnownMisses(lines, summary);
+  pushMarkdownKnownFalsePositives(lines, summary);
   lines.push("### Limits", "");
   for (const limit of report.limits) lines.push(`- ${limit}`);
   lines.push("");

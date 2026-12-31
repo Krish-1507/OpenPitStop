@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { runVerifyStack, sealStackResult, type StackLayerKind } from "../verify/stack.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 export const verifyStack = new Command("verify-stack")
   .description(
@@ -24,11 +25,11 @@ export const verifyStack = new Command("verify-stack")
     );
 
     if (opts.json) {
-      console.log(JSON.stringify({
+      console.log(JSON.stringify(redactDeep({
         repo: result.repo, verdict: result.verdict,
         layers: result.layers, reasons: result.reasons,
         failedLayers: result.failedLayers, sealedPath: result.sealedPath,
-      }, null, 2));
+      }), null, 2));
     } else {
       const lines: string[] = [];
       for (const l of result.layers) {
@@ -47,13 +48,13 @@ export const verifyStack = new Command("verify-stack")
       lines.push(`${chalk.bold("VERDICT:")} ${chalk[vColor as "green"](result.verdict)}`);
       for (const r of result.reasons) lines.push(chalk.dim(`· ${r}`));
       console.log(
-        boxen(lines.join("\n"), {
+        redactText(boxen(lines.join("\n"), {
           title: " PITSTOP — VERIFICATION STACK ",
           titleAlignment: "center",
           borderStyle: "double",
           padding: 1,
           borderColor: vColor as any,
-        }),
+        })),
       );
       if (result.sealedPath) console.log(chalk.dim(`\nSealed evidence written to ${result.sealedPath}\n`));
     }

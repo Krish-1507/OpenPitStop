@@ -5,9 +5,10 @@ import { nonJsToolchainPresent, runNonJsSuite } from "./suiteRunner.js";
 import { isNodeTestScript, nodeTestResult, parseNodeTestSummary } from "./nodeTest.js";
 import type { TestsResult } from "./types.js";
 
-export async function analyzeTests(repo: string): Promise<TestsResult> {
-  const lang = detectLanguage(repo);
-  const empty: TestsResult = {
+const NON_JS_TEST_LANGS = new Set(["go", "rust", "dart", "dotnet", "java"]);
+
+function emptyTestResult(): TestsResult {
+  return {
     status: "skipped",
     note: "no test framework detected",
     total: 0,
@@ -15,61 +16,72 @@ export async function analyzeTests(repo: string): Promise<TestsResult> {
     failed: 0,
     durationMs: 0,
   };
+}
 
-  if (lang === "go" || lang === "rust" || lang === "dart" || lang === "dotnet" || lang === "java") {
-    if (!nonJsToolchainPresent(lang, repo)) {
-      return { ...empty, note: `no ${lang} test toolchain found on PATH` };
-    }
-    const sr = await runNonJsSuite(repo);
-    if (!sr) return { ...empty, note: `no tests discovered by the ${lang} runner` };
-    if (sr.total === 0) {
-      return {
-        status: "error",
-        note: sr.unparseable ?? "runner produced no results",
-        total: 0,
-        passed: 0,
-        failed: 0,
-        durationMs: sr.durationMs,
-      };
-    }
+export async function analyzeTests(repo: string): Promise<TestsResult> {
+  const lang = detectLanguage(repo);
+  const empty = emptyTestResult();
+  if (NON_JS_TEST_LANGS.has(lang)) return analyzeNonJsTests(repo, lang, empty);
+  if (lang === "python") return analyzePythonTests(repo, empty);
+  return analyzeJsTests(repo, empty);
+}
+
+async function analyzeNonJsTests(repo: string, lang: string, empty: TestsResult): Promise<TestsResult> {
+  if (!nonJsToolchainPresent(lang, repo)) {
+    return { ...empty, note: `no ${lang} test toolchain found on PATH` };
+  }
+  const sr = await runNonJsSuite(repo);
+  if (!sr) return { ...empty, note: `no tests discovered by the ${lang} runner` };
+  if (sr.total === 0) {
     return {
-      status: "ok",
-      framework: sr.framework,
-      total: sr.total,
-      passed: sr.passed,
-      failed: sr.failed,
+      status: "error",
+      note: sr.unparseable ?? "runner produced no results",
+      total: 0,
+      passed: 0,
+      failed: 0,
       durationMs: sr.durationMs,
     };
   }
+  return {
+    status: "ok",
+    framework: sr.framework,
+    total: sr.total,
+    passed: sr.passed,
+    failed: sr.failed,
+    durationMs: sr.durationMs,
+  };
+}
 
-  if (lang === "python") {
-    if (!commandExists("pytest")) return empty;
-    const start = performance.now();
-    const r = await safeExecAsync("pytest", ["-q"], repo, 180000);
-    const durationMs = Math.round(performance.now() - start);
-    const m = r.stdout.match(/(\d+)\s+passed/);
-    const failed = r.stdout.match(/(\d+)\s+failed/);
-    const total = (m ? Number(m[1]) : 0) + (failed ? Number(failed[1]) : 0);
-    return {
-      status: "ok",
-      framework: "pytest",
-      total,
-      passed: m ? Number(m[1]) : 0,
-      failed: failed ? Number(failed[1]) : 0,
-      durationMs,
-    };
-  }
+async function analyzePythonTests(repo: string, empty: TestsResult): Promise<TestsResult> {
+  if (!commandExists("pytest")) return empty;
+  const start = performance.now();
+  const r = await safeExecAsync("pytest", ["-q"], repo, 180000);
+  const durationMs = Math.round(performance.now() - start);
+  const m = r.stdout.match(/(\d+)\s+passed/);
+  const failed = r.stdout.match(/(\d+)\s+failed/);
+  const total = (m ? Number(m[1]) : 0) + (failed ? Number(failed[1]) : 0);
+  return {
+    status: "ok",
+    framework: "pytest",
+    total,
+    passed: m ? Number(m[1]) : 0,
+    failed: failed ? Number(failed[1]) : 0,
+    durationMs,
+  };
+}
 
-  // JS/TS
+function readPackageJson(repo: string): any {
   const pkgPath = path.join(repo, "package.json");
-  let pkg: any = {};
-  if (fs.existsSync(pkgPath)) {
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-    } catch {
-      pkg = {};
-    }
+  if (!fs.existsSync(pkgPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  } catch {
+    return {};
   }
+}
+
+async function analyzeJsTests(repo: string, empty: TestsResult): Promise<TestsResult> {
+  const pkg = readPackageJson(repo);
   const deps = {
     ...(pkg.dependencies ?? {}),
     ...(pkg.devDependencies ?? {}),
@@ -84,12 +96,8 @@ export async function analyzeTests(repo: string): Promise<TestsResult> {
     commandExists(name) || fs.existsSync(path.join(repo, "node_modules", ".bin", name));
 
   if (isNodeTestScript(pkg)) return runNodeTest(repo);
-  if (hasJest && hasBin("jest")) {
-    return runJest(repo);
-  }
-  if (hasVitest && hasBin("vitest")) {
-    return runVitest(repo);
-  }
+  if (hasJest && hasBin("jest")) return runJest(repo);
+  if (hasVitest && hasBin("vitest")) return runVitest(repo);
   return empty;
 }
 
@@ -198,7 +206,7 @@ async function runVitest(repo: string): Promise<TestsResult> {
   const tmp = path.join(repo, ".pitstop", "vitest-report.json");
   fs.mkdirSync(path.dirname(tmp), { recursive: true });
   const start = performance.now();
-  const r = await safeExecAsync(
+  await safeExecAsync(
     v.cmd,
     [...v.args, "run", "--reporter=json", "--outputFile", tmp],
     repo,

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeJsonAtomic } from "../jsonFile.js";
 import {
   isManagedContent,
   renderContent,
@@ -167,11 +168,7 @@ function readManifest(repo: string): InstallManifest {
 }
 
 function writeManifest(repo: string, manifest: InstallManifest): void {
-  const file = manifestPath(repo);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  writeJsonAtomic(manifestPath(repo), manifest);
 }
 
 function inside(root: string, candidate: string): boolean {

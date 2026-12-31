@@ -145,14 +145,21 @@ function keywordFromContext(content: string, r: RouteMatch): string | undefined 
   return undefined;
 }
 
-function detectSdkImports(content: string): string[] {
-  const found = new Set<string>();
-  for (const sdk of SDK_IMPORTS) {
-    const re = new RegExp(
-      `(?:require\\s*\\(\\s*['"\`]${sdk}|from\\s+['"]${sdk}|import\\s+['"]${sdk})`,
-      "i",
-    );
-    if (re.test(content)) found.add(sdk);
+function importsSdk(content: string, sdk: string): boolean {
+  const lower = content.toLowerCase();
+  let index = lower.indexOf(sdk);
+  while (index !== -1) {
+    const before = lower.slice(Math.max(0, index - 32), index);
+    const after = lower.slice(index + sdk.length, index + sdk.length + 1);
+    const quotedBefore = /['"`]$/.test(before);
+    const quotedAfter = /^['"`]/.test(after);
+    const imported = /(?:require\s*\(\s*|(?:from|import)\s+)$/.test(before);
+    if (quotedBefore && quotedAfter && imported) return true;
+    index = lower.indexOf(sdk, index + 1);
   }
-  return [...found];
+  return false;
+}
+
+function detectSdkImports(content: string): string[] {
+  return SDK_IMPORTS.filter((sdk) => importsSdk(content, sdk));
 }

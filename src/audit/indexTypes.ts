@@ -73,6 +73,7 @@ export interface JsCatch {
   line: number;
   endLine: number;
   empty: boolean;
+  documented: boolean;
   onlyLogs: boolean;
 }
 

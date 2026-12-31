@@ -53,13 +53,6 @@ function git(args: string[]): { code: number; stdout: string; stderr: string } {
   }
 }
 
-function applyCheck(patch: string): { code: number; stderr: string } {
-  const p = path.join(tmp, "candidate.diff");
-  fs.writeFileSync(p, patch, "utf8");
-  const r = git(["apply", "--check", p]);
-  return { code: r.code, stderr: r.stderr };
-}
-
 /** Write a file, commit it, apply a patch, and return the patched contents. */
 function applyAndRead(name: string, original: string[], patch: string): { code: number; stderr: string; after: string[] } {
   fs.writeFileSync(path.join(tmp, name), original.join("\n") + "\n", "utf8");

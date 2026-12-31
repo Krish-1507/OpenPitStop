@@ -1,6 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { lineOf } from "./util.js";
+import {
+  filterSourceFiles,
+  isDrizzleTemplateArg,
+  isFileGitignored,
+  isHtmlSinkContextSafe,
+  isPlaceholderSecret,
+  isTestPath,
+} from "./precision.js";
+import { ESCAPED_LT_RE, SAFE_HTML_SANITIZER_RE } from "./frameworkModels.js";
+import { callArgument, commandInjectionRe, hasInterpolationOrConcat } from "./securityPatterns.js";
 import type { ScanIssue } from "./types.js";
 
 /**
@@ -85,9 +95,6 @@ const PROTECTED_PATH =
   "(?:admin|account|profile|settings|dashboard|orders?|checkout|payment|charge|billing|subscription|private|internal|api(?:/|)|users?|sessions?|transactions?|transfer|refund)";
 
 /** Unambiguous user-controlled data sources (no bare `body`/`input`/`data`). */
-const USERISH =
-  "req\\.(?:query|params|body|headers|cookies|files)|userInput|userUrl|targetUrl|webhookUrl|callbackUrl|redirectUrl|uploadedFile|fileName|filePath|pathVar|target";
-
 export interface StaticRule {
   category: string;
   severity: string;
@@ -98,7 +105,7 @@ export interface StaticRule {
   /** Optional: when the match span contains this, the fix is already applied — skip. */
   skipWhenInMatch?: RegExp;
   /** Optional: extra predicate — false means the match is a false positive. */
-  accept?: (m: RegExpExecArray, content: string) => boolean;
+  accept?: (m: RegExpExecArray, content: string, file?: string) => boolean;
   re: RegExp;
   describe: (m: RegExpExecArray) => string;
   fix: string;
@@ -118,6 +125,12 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     describe: () =>
       "SQL built by string concatenation or interpolation — user input reaches the query text",
     fix: 'use parameterized queries, never string-built SQL: db.query("SELECT * FROM users WHERE id = $1", [id])',
+    accept: (m) => {
+      const arg = callArgument(m[0]);
+      if (arg === null) return true;
+      if (isDrizzleTemplateArg(arg)) return false;
+      return hasInterpolationOrConcat(arg);
+    },
   },
   {
     category: "sql-injection",
@@ -126,6 +139,10 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     describe: () =>
       "raw SQL builder receives interpolated/concatenated input — injection into an ORM raw call",
     fix: 'raw SQL builders must never receive user input: use the ORM\'s parameterized API: .where("id", id) instead of .whereRaw(`id = ${id}`)',
+    accept: (m) => {
+      const arg = callArgument(m[0]);
+      return arg === null || hasInterpolationOrConcat(arg);
+    },
   },
   {
     category: "sql-injection",
@@ -164,7 +181,7 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
   {
     category: "command-injection",
     severity: "high",
-    re: /\b(?:exec|execSync|execFileSync)\s*\(\s*[`"']?[\s\S]{0,160}?(?:\$\{[\s\S]{0,40}?\}|["'`]\s*\+)/g,
+    re: commandInjectionRe("execSync|exec|execFileSync"),
     describe: () =>
       "shell command built with interpolation/concatenation — user input executes as code",
     fix: 'never put user input in shell strings: execFile("git", ["log", commit]) with an args array and shell:false',
@@ -229,6 +246,13 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     describe: () =>
       "user data flows into an HTML sink — script injection runs in every visitor's browser",
     fix: 'never write user data into HTML sinks: use textContent / {expression} / v-text, or escape HTML on every path in',
+    accept: (m, content) => {
+      const before = content.slice(Math.max(0, m.index - 120), m.index);
+      const after = content.slice(m.index, m.index + 700);
+      if (ESCAPED_LT_RE.test(before + after) || SAFE_HTML_SANITIZER_RE.test(before + after)) return false;
+      if (!/dangerouslySetInnerHTML|v-html/.test(m[0])) return true;
+      return !isHtmlSinkContextSafe(before + after);
+    },
   },
   {
     category: "xss",
@@ -244,6 +268,7 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     category: "secret",
     severity: "high",
     re: /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{35}|ghp_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{20,}|xox[baprs]-[0-9A-Za-z\-]{10,}|sk_live_[0-9A-Za-z]{16,}|sk-ant-[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9]{20,})/g,
+    accept: (m, _content, file) => !isPlaceholderSecret(m[0], Boolean(file && isTestPath(file))),
     describe: () =>
       "known credential format committed in source — anyone with repo access has a live key",
     fix: "rotate the leaked key NOW, then move it to .env (gitignored): process.env.API_KEY — never in source",
@@ -252,6 +277,10 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     category: "secret",
     severity: "medium",
     re: /\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|jwt[_-]?secret|session[_-]?secret|password|passwd|pwd)\s*[:=]\s*["']([^"']{4,})["']/g,
+    accept: (m, _content, file) => {
+      if (file && isTestPath(file)) return false;
+      return !isPlaceholderSecret(m[1]);
+    },
     describe: (m) =>
       `secret-looking value "${m[1].slice(0, 12)}…" assigned inline instead of read from the environment`,
     fix: "secrets live in .env (gitignored) + process.env.NAME — never as string literals in source",
@@ -357,7 +386,6 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
       // is applied — don't re-flag the same field.
       const before = content.slice(Math.max(0, m.index - 40), m.index);
       if (/\b(?:Number|parseFloat|parseInt)\s*\($/.test(before)) return false;
-      const lineStart = content.lastIndexOf("\n", m.index);
       const after = content.slice(m.index, content.indexOf("\n", m.index) === -1 ? content.length : content.indexOf("\n", m.index));
       if (/\b(?:isSafeInteger|isFinite|isNaN)\b/.test(after) || /(?:\|\||&&)\s*[^;]{0,40}\b(?:return|throw)/.test(after)) return false;
       return true;
@@ -500,6 +528,10 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     category: "database",
     severity: "high",
     re: /\b(?:db[_-]?password|database[_-]?password|pg[_-]?password|mysql[_-]?password|mongo(?:db)?[_-]?password|redis[_-]?password|jdbc[^;"]{0,30}password)\s*[:=]\s*["']([^"']{3,})["']/gi,
+    accept: (m, _content, file) => {
+      if (file && isTestPath(file)) return false;
+      return !isPlaceholderSecret(m[1]);
+    },
     describe: (m) =>
       `database password hardcoded in config (${m[1].length} chars) — every clone of the repo holds the key to the database`,
     fix: "rotate it now, then read from the environment: password: process.env.DB_PASSWORD with DB_PASSWORD in .env (gitignored) and the CI secret store",
@@ -604,6 +636,14 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
     describe: () =>
       "weak hash (md5/sha1) used for integrity or password-adjacent data — collisions are trivial and brute-force is instant",
     fix: "use SHA-256+ for integrity; for passwords use bcrypt/argon2/scrypt. Never md5/sha1 for anything security-relevant",
+    accept: (_m, content) => {
+      // Cache keys and deterministic finding/repro ids are integrity-neutral:
+      // a collision changes a filename or an id, not a trust decision.
+      const start = content.lastIndexOf("\n", _m.index) + 1;
+      const end = content.indexOf("\n", _m.index);
+      const line = content.slice(start, end === -1 ? content.length : end);
+      return !/(?:cache|lockKey|finding[-_ ]?id|dedupe|etag|graph-|perf-)/i.test(line);
+    },
   },
   {
     category: "crypto-weakness",
@@ -748,7 +788,7 @@ export const STATIC_SECURITY_RULES: StaticRule[] = [
 /** First concrete source location for a repo-level finding, so reports never
  * point at `undefined:undefined`. */
 function firstLocation(repo: string, re: RegExp): { file: string; line: number } | null {
-  for (const file of walkTextFiles(repo)) {
+  for (const file of securityTextFiles(repo)) {
     const content = readText(file);
     if (!content) continue;
     re.lastIndex = 0;
@@ -766,7 +806,7 @@ function firstLocation(repo: string, re: RegExp): { file: string; line: number }
 export function analyzeSecurityRepoLevel(repo: string): ScanIssue[] {
   const issues: ScanIssue[] = [];
   const text: string[] = [];
-  for (const f of walkTextFiles(repo)) {
+  for (const f of securityTextFiles(repo)) {
     const content = readText(f);
     if (content) text.push(content);
   }
@@ -917,27 +957,8 @@ function readText(file: string): string | null {
   }
 }
 
-function fileGitignoresEnv(root: string): boolean {
-  const stack = [root];
-  while (stack.length) {
-    const dir = stack.pop() as string;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      if (e.isDirectory()) {
-        if (SKIP_DIRS.has(e.name)) continue;
-        stack.push(path.join(dir, e.name));
-      } else if (e.isFile() && e.name === ".gitignore") {
-        const gi = readText(path.join(dir, e.name)) ?? "";
-        if (/(?:^|\n)\s*\.env(?:\$|(?:\.|\s|$))/m.test(gi)) return true;
-      }
-    }
-  }
-  return false;
+function securityTextFiles(root: string): string[] {
+  return filterSourceFiles(root, walkTextFiles(root));
 }
 
 /**
@@ -1016,7 +1037,7 @@ export function analyzeSecurityStatic(repo: string): ScanIssue[] {
     issues.push({ type: "code", category, severity, file: rel, line: 1, description, fix });
   };
 
-  for (const file of walkTextFiles(repo)) {
+  for (const file of securityTextFiles(repo)) {
     const content = readText(file);
     if (!content) continue;
     // .env files are where secrets belong — the dedicated .env check below
@@ -1062,7 +1083,7 @@ export function analyzeSecurityStatic(repo: string): ScanIssue[] {
           count++;
           continue;
         }
-        if (rule.accept && !rule.accept(m, content)) {
+        if (rule.accept && !rule.accept(m, content, file)) {
           count++;
           continue;
         }
@@ -1085,20 +1106,21 @@ export function analyzeSecurityStatic(repo: string): ScanIssue[] {
   }
 
   // .env committed risk (only when a .env file actually exists).
-  for (const file of walkTextFiles(repo)) {
-    if (!/^\.env(\.[\w-]+)?$/.test(path.basename(file))) continue;
-    if (!fileGitignoresEnv(repo)) {
-      issues.push({
-        type: "code",
-        category: "secret",
-        severity: "medium",
-        file: path.relative(repo, file),
-        line: 1,
-        description:
-          "[indicated] .env exists but nothing in .gitignore protects it — one careless commit publishes every secret",
-        fix: 'add ".env" and ".env.*" (keep ".env.example") to .gitignore, then confirm with git status',
-      });
-    }
+  for (const file of securityTextFiles(repo)) {
+    const name = path.basename(file);
+    if (!/^\.env(?:\.[\w-]+)?$/.test(name)) continue;
+    if (/^\.env\.(?:example|sample|template|dist|defaults?)$/i.test(name)) continue;
+    if (isFileGitignored(repo, file)) continue;
+    issues.push({
+      type: "code",
+      category: "secret",
+      severity: "medium",
+      file: path.relative(repo, file),
+      line: 1,
+      description:
+        "[indicated] .env exists but nothing in .gitignore protects it - one careless commit publishes every secret",
+      fix: 'add ".env" and ".env.*" (keep ".env.example") to .gitignore, then confirm with git status',
+    });
     break;
   }
 

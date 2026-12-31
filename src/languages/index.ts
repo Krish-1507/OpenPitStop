@@ -70,7 +70,7 @@ export async function analyzeLanguages(repoInput: string): Promise<LanguageAnaly
     primaryLanguage: discovered.primary,
     languages: discovered.languages,
     infrastructure: discovered.infrastructure,
-    support: discovered.languages.map((language) => supportFor(repo, language, files, tools)),
+    support: discovered.languages.map((language) => supportFor(repo, language, files)),
     files,
     tools,
     limits: { maxFiles: LANGUAGE_FILE_LIMIT, skippedFiles },
@@ -102,7 +102,6 @@ function supportFor(
   repo: string,
   detected: DetectedLanguage,
   allFiles: LanguageAnalysisFile[],
-  tools: ReturnType<typeof planLanguageTools>,
 ): LanguageSupport {
   const language = detected.id;
   const adapter = adapterFor(language);
@@ -131,7 +130,6 @@ function supportFor(
   const level = analysisStatus === "available"
     ? "analyzed" as const
     : parsed.length > 0 ? "parsed" as const : "detected" as const;
-  const treeSitter = tools.find((tool) => tool.tool === "tree-sitter");
   const analysisNote = language === "other"
     ? "pitstop audit indexes these files with generic lexical rules; no AST or call graph is claimed"
     : analysisStatus === "available"

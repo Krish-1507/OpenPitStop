@@ -1,17 +1,8 @@
 import { Command } from "commander";
-import fs from "node:fs";
 import { createMcpHandler } from "../mcp/protocol.js";
 import { mcpTools } from "../mcp/tools.js";
 import { serveStdio } from "../mcp/stdio.js";
-
-function readVersion(): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version?: string };
-    return pkg.version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
+import { packageVersion } from "../packageVersion.js";
 
 /**
  * `pitstop mcp` — OpenPitStop as a Model Context Protocol stdio server.
@@ -28,7 +19,7 @@ export const mcp = new Command("mcp")
   )
   .action(async () => {
     const handle = createMcpHandler({
-      serverInfo: { name: "openpitstop", version: readVersion() },
+      serverInfo: { name: "openpitstop", version: packageVersion() },
       tools: mcpTools(process.cwd()),
     });
     await serveStdio(handle);

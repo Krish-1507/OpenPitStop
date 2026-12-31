@@ -2,8 +2,9 @@ import { execa } from "execa";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import net from "node:net";
 import { detectLanguage } from "../util.js";
+import { freePort } from "../../freePort.js";
+import { controlAborted, controlHas } from "../../sandbox/control.js";
 import { startRecordingProxy, type RecordingProxy } from "../../sandbox/proxy.js";
 import {
   isNodeCommand,
@@ -22,18 +23,6 @@ function preloadPath(): string {
   );
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.unref();
-    s.on("error", reject);
-    s.listen(0, () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => resolve(p));
-    });
-  });
-}
-
 async function waitForServer(
   baseUrl: string,
   exited: () => boolean,
@@ -41,24 +30,13 @@ async function waitForServer(
   timeoutMs: number,
 ): Promise<{ up: boolean; aborted: boolean }> {
   const deadline = Date.now() + timeoutMs;
-  const armed = async () => {
-    if (!fs.existsSync(controlPath)) return false;
-    try {
-      return fs
-        .readFileSync(controlPath, "utf8")
-        .split(/\r?\n/)
-        .some((l) => l.includes('"event":"armed"'));
-    } catch {
-      return false;
-    }
-  };
   while (Date.now() < deadline) {
     const aborted = controlAborted(controlPath);
     if (aborted) return { up: false, aborted: true };
     if (exited()) {
       return { up: false, aborted: controlAborted(controlPath) };
     }
-    if ((await armed()) && baseUrl) {
+    if (controlHas(controlPath, '"event":"armed"') && baseUrl) {
       try {
         const res = await fetch(`${baseUrl}/__pitstop_ledger_probe__`);
         if (res) return { up: true, aborted: false };
@@ -69,18 +47,6 @@ async function waitForServer(
     await new Promise((r) => setTimeout(r, 150));
   }
   return { up: false, aborted: controlAborted(controlPath) };
-}
-
-function controlAborted(controlPath: string): boolean {
-  if (!fs.existsSync(controlPath)) return false;
-  try {
-    return fs
-      .readFileSync(controlPath, "utf8")
-      .split(/\r?\n/)
-      .some((l) => l.includes('"event":"abort"'));
-  } catch {
-    return false;
-  }
 }
 
 export async function startHarness(

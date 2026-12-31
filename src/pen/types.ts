@@ -72,6 +72,10 @@ export interface PenDynamicSummary {
   bootMs: number;
   durationMs: number;
   outboundEvents: number;
+  /** Seed used for the deterministic canary/marker (safe to persist). */
+  seed?: string;
+  /** True when request credentials were supplied; values are never persisted. */
+  authConfigured?: boolean;
 }
 
 export interface PenDriftEntry {

@@ -7,6 +7,7 @@ import { buildModel, escapeHtml, loadHistory, loadProofs } from "../report/forma
 import { computeScore, gradeHex } from "../report/score.js";
 import { checkEvidence } from "../evidence.js";
 import { enumerateFindings } from "../repro/ids.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * `pitstop honesty` — the proof that the AI agent did honest work.
@@ -153,13 +154,13 @@ export const honesty = new Command("honesty")
     const color = verdict.color === "green" ? "green" : "yellow";
 
     console.log(
-      boxen(lines.join("\n"), {
+      redactText(boxen(lines.join("\n"), {
         title: ` PITSTOP — Honesty ${verdict.label.split(" ")[0]} `,
         titleAlignment: "center",
         borderStyle: verdict.color === "green" ? "round" : "double",
         padding: 1,
         borderColor: verdict.color === "red" ? "red" : color,
-      }),
+      })),
     );
 
     if (options.html) {
@@ -235,7 +236,7 @@ export const honesty = new Command("honesty")
   <div class="footer">Every figure read from .pitstop/scan-*.json, .pitstop/verify-*.json and the committed pitstop-repro-*.test.* files · sealed with pitstop-sha256-canonical-v1</div>
 </div></body></html>`;
       const out = path.join(repo, "PITSTOP_HONESTY.html");
-      fs.writeFileSync(out, html);
+      fs.writeFileSync(out, redactText(html));
       console.log(chalk.dim(`\nCertificate written to ${out}\n`));
     }
   });

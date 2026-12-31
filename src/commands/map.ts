@@ -4,32 +4,29 @@ import path from "node:path";
 import { analyzeLanguages } from "../languages/index.js";
 import { buildAttackSurface, type AttackSurfaceMap } from "../languages/map.js";
 import { buildArchitectureMap, type ArchitectureMap } from "../architecture/map.js";
+import { redactDeep, redactText } from "../security/redact.js";
+import { renderHeader, renderLimits, renderListSection, renderRouteSection } from "./renderCommon.js";
 
 export function renderAttackSurface(map: AttackSurfaceMap): string {
   const lines: string[] = [];
-  lines.push(chalk.bold("OpenPitStop attack surface map"));
-  lines.push(chalk.dim(path.relative(process.cwd(), map.repo) || "."));
-  lines.push("");
-  lines.push(`${chalk.bold("Routes")} (${map.routes.length} candidate${map.routes.length === 1 ? "" : "s"})`);
-  if (map.routes.length === 0) lines.push(chalk.dim("  none discovered from parsed sources"));
-  for (const route of map.routes.slice(0, 80)) {
-    const flag = route.privileged ? chalk.yellow(" privileged-candidate") : "";
-    lines.push(`  ${route.method.padEnd(6)} ${route.path}${flag} — ${route.file}:${route.line}`);
-  }
-  if (map.routes.length > 80) lines.push(chalk.dim(`  … ${map.routes.length - 80} more`));
-  lines.push("");
+  renderHeader(lines, "OpenPitStop attack surface map", map.repo);
+  renderRouteSection(
+    lines,
+    `Routes (${map.routes.length} candidate${map.routes.length === 1 ? "" : "s"})`,
+    map.routes,
+    "none discovered from parsed sources",
+  );
 
-  lines.push(`${chalk.bold("Entry points")}`);
-  lines.push(map.entryPoints.length ? map.entryPoints.map((entry) => `  ${entry}`).join("\n") : chalk.dim("  none discovered"));
-  lines.push("");
+  renderListSection(lines, "Entry points", map.entryPoints, "none discovered");
 
-  lines.push(`${chalk.bold("Authentication / authorization candidates")}`);
-  lines.push(map.authenticationFiles.length ? map.authenticationFiles.map((file) => `  ${file}`).join("\n") : chalk.dim("  none found by path evidence"));
-  lines.push("");
+  renderListSection(
+    lines,
+    "Authentication / authorization candidates",
+    map.authenticationFiles,
+    "none found by path evidence",
+  );
 
-  lines.push(`${chalk.bold("Data-access candidates")}`);
-  lines.push(map.dataAccessFiles.length ? map.dataAccessFiles.map((file) => `  ${file}`).join("\n") : chalk.dim("  none found by path evidence"));
-  lines.push("");
+  renderListSection(lines, "Data-access candidates", map.dataAccessFiles, "none found by path evidence");
 
   if (map.infrastructure.length) {
     lines.push(`${chalk.bold("Infrastructure")}`);
@@ -39,16 +36,13 @@ export function renderAttackSurface(map: AttackSurfaceMap): string {
     lines.push("");
   }
 
-  lines.push(chalk.dim("Limits:"));
-  for (const limit of map.limits) lines.push(chalk.dim(`  - ${limit}`));
-  return lines.join("\n");
+  renderLimits(lines, map.limits);
+  return redactText(lines.join("\n"));
 }
 
 export function renderArchitectureMap(map: ArchitectureMap): string {
   const lines: string[] = [];
-  lines.push(chalk.bold("OpenPitStop architecture map"));
-  lines.push(chalk.dim(path.relative(process.cwd(), map.repo) || "."));
-  lines.push("");
+  renderHeader(lines, "OpenPitStop architecture map", map.repo);
   lines.push(`${chalk.bold("Modules")} (${map.modules.length})`);
   for (const module of map.modules.slice(0, 40)) {
     lines.push(`  ${module.path.padEnd(24)} ${chalk.dim(`${module.files} file(s) · ${module.role} · in ${module.inbound} / out ${module.outbound}`)}`);
@@ -66,16 +60,13 @@ export function renderArchitectureMap(map: ArchitectureMap): string {
   if (map.cycles.length === 0) lines.push(chalk.dim("  none discovered"));
   for (const cycle of map.cycles.slice(0, 12)) lines.push(`  ${cycle.join(" → ")}`);
   lines.push("");
-  lines.push(`${chalk.bold("Routes")} (${map.routes.length} candidate${map.routes.length === 1 ? "" : "s"})`);
-  if (map.routes.length === 0) lines.push(chalk.dim("  none discovered from parsed sources"));
-  for (const route of map.routes.slice(0, 80)) {
-    lines.push(`  ${route.method.padEnd(6)} ${route.path}${route.privileged ? chalk.yellow(" privileged-candidate") : ""} — ${route.file}:${route.line}`);
-  }
-  if (map.routes.length > 80) lines.push(chalk.dim(`  … ${map.routes.length - 80} more`));
-  lines.push("");
-  lines.push(chalk.bold("Entry points"));
-  lines.push(map.entryPoints.length ? map.entryPoints.map((entry) => `  ${entry}`).join("\n") : chalk.dim("  none discovered"));
-  lines.push("");
+  renderRouteSection(
+    lines,
+    `Routes (${map.routes.length} candidate${map.routes.length === 1 ? "" : "s"})`,
+    map.routes,
+    "none discovered from parsed sources",
+  );
+  renderListSection(lines, "Entry points", map.entryPoints, "none discovered");
   lines.push(`${chalk.bold("External services")} (declared dependencies)`);
   if (map.externalServices.length === 0) lines.push(chalk.dim("  none identified from dependency manifests"));
   for (const service of map.externalServices) {
@@ -102,9 +93,8 @@ export function renderArchitectureMap(map: ArchitectureMap): string {
     lines.push(`  ${violation.from} → ${violation.to} ${chalk.yellow(`(${violation.target})`)}${violation.reason ? chalk.dim(` — ${violation.reason}`) : ""}`);
   }
   lines.push("");
-  lines.push(chalk.dim("Limits:"));
-  for (const limit of map.limits) lines.push(chalk.dim(`  - ${limit}`));
-  return lines.join("\n");
+  renderLimits(lines, map.limits);
+  return redactText(lines.join("\n"));
 }
 
 export const map = new Command("map")
@@ -117,17 +107,17 @@ export const map = new Command("map")
     if (opts.architecture) {
       const architecture = await buildArchitectureMap(repo);
       if (opts.json) {
-        console.log(JSON.stringify(architecture, null, 2));
+        console.log(JSON.stringify(redactDeep(architecture), null, 2));
         return;
       }
-      console.log(renderArchitectureMap(architecture));
+      console.log(redactText(renderArchitectureMap(architecture)));
       return;
     }
     const analysis = await analyzeLanguages(repo);
     const surface = buildAttackSurface(analysis);
     if (opts.json) {
-      console.log(JSON.stringify(surface, null, 2));
+      console.log(JSON.stringify(redactDeep(surface), null, 2));
       return;
     }
-    console.log(renderAttackSurface(surface));
+    console.log(redactText(renderAttackSurface(surface)));
   });

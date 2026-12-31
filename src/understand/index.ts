@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { seal, type OpenPitStopEvidence } from "../evidence.js";
+import { sealRedacted, type OpenPitStopEvidence } from "../evidence.js";
 import { detectLanguage, walkFiles, type Language } from "../analyzers/util.js";
 import { LANGUAGE_ADAPTERS } from "../languages/adapters.js";
 import { discoverTestLayers, type TestLayerSpec } from "../commands/test.js";
 import { detectPackageManager, discoverBuildSystems, discoverWorkspaces, workspaceTestCommand, type BuildSystemInfo, type WorkspaceInfo } from "../projectShape.js";
+import { globToRegExp } from "../glob.js";
+export { globToRegExp };
 
 /**
  * understand/index.ts — REPO AWARENESS.
@@ -87,33 +89,6 @@ const FRAMEWORKS: Record<string, string> = {
   tailwindcss: "tailwind", vite: "vite", webpack: "webpack", esbuild: "esbuild",
 };
 
-/** Minimal glob: `**` crosses segments, `*` stays within one segment. Single-pass —
- *  chained .replace() calls re-process their own insertions (`.*` → `.[^/]*`). */
-export function globToRegExp(pattern: string): RegExp {
-  let re = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "*") {
-      if (pattern[i + 1] === "*") {
-        if (pattern[i + 2] === "/") {
-          re += "(?:.*/)?";
-          i += 2;
-        } else {
-          re += ".*";
-          i += 1;
-        }
-      } else {
-        re += "[^/]*";
-      }
-    } else if (ch === "?") {
-      re += ".";
-    } else {
-      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
-  }
-  return new RegExp(`^${re}$`);
-}
-
 export function globMatches(patterns: string | string[], p: string): boolean {
   const list = Array.isArray(patterns) ? patterns : [patterns];
   const norm = p.replace(/\\/g, "/");
@@ -167,12 +142,6 @@ function parseCodeowners(repo: string): { path: string; owners: string[] }[] {
 
 export function ownersFor(rules: { path: string; owners: string[] }[], file: string): string[] {
   const f = file.replace(/\\/g, "/");
-  const matches = (rPath: string): boolean => {
-    const p = rPath.replace(/^\//, "").replace(/\/$/, "");
-    if (p === "*" || p === "**" || p === "") return true; // catch-all
-    if (globMatches(p, f)) return true; // exact file or glob
-    return globMatches(p.endsWith("/**") ? p : `${p}/**`, f); // directory subtree
-  };
   // rules arrive reversed (deepest-ancestor first); first hit wins
   let pat = f;
   while (true) {
@@ -344,7 +313,7 @@ export function sealUnderstanding(repo: string, u: RepoUnderstanding): RepoUnder
   const outDir = path.join(path.resolve(repo), ".pitstop");
   fs.mkdirSync(outDir, { recursive: true });
   const p = path.join(outDir, "understanding.json");
-  const doc = seal(
+  const doc = sealRedacted(
     { kind: "openpitstop-repo-understanding", ...u },
     `repo understanding for ${path.resolve(repo)}`,
   );

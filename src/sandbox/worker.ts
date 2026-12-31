@@ -9,12 +9,12 @@ import { runLedgerLocal } from "../analyzers/ledger/index.js";
 // A deadline inside PID 1 also kills the container if the host CLI disconnects.
 const watchdog = setTimeout(() => process.exit(124), 180000);
 watchdog.unref();
-const request = JSON.parse(fs.readFileSync("/input/request.json", "utf8"));
+const request = JSON.parse(fs.readFileSync(0, "utf8"));
 fs.cpSync("/input/repo", "/work/repo", { recursive: true });
 process.chdir("/work/repo");
 process.env.PITSTOP_OS_SANDBOX = "docker";
 if (request.start) process.env.PITSTOP_START = request.start;
-const result = request.kind === "pen" ? await runDynamicLocal("/work/repo", request.routes)
+const result = request.kind === "pen" ? await runDynamicLocal("/work/repo", request.routes, request.options ?? {})
   : request.kind === "ledger" ? await runLedgerLocal("/work/repo")
   : request.kind === "repro" ? await runReproLocal("/work/repo", request.routes.file) : null;
 const dir = "/work/repo/.pitstop";
