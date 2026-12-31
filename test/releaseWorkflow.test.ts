@@ -36,6 +36,13 @@ test("PR workflow does not let a fork token fail the comment step", () => {
   assert.match(comment, /continue-on-error: true/);
 });
 
+test("release workflow builds before tests that invoke the built CLI", () => {
+  const typecheck = workflow.indexOf("run: npm run typecheck");
+  const build = workflow.indexOf("run: npm run build");
+  const test = workflow.indexOf("run: npm test");
+  assert.ok(typecheck > 0 && build > typecheck && test > build);
+});
+
 test("release workflow uses npm trusted publishing without a long-lived token", () => {
   assert.match(workflow, /id-token: write/);
   assert.match(workflow, /node-version: 24/);
