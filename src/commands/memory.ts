@@ -13,24 +13,15 @@ const memory = new Command("memory")
   .description("Recall past decisions, fixes and rejected approaches for this repo")
   .option("--repo <path>", "repo to operate on (defaults to cwd)", ".");
 
-function repoFrom(cmd: Command): string {
+function repoFrom(_cmd: Command): string {
   const opts = memory.opts();
   return path.resolve(opts.repo || ".");
 }
 
-function typeColor(t: MemoryType): (s: string) => string {
-  switch (t) {
-    case "decision":
-      return chalk.cyan;
-    case "fix":
-      return chalk.green;
-    case "rejection":
-      return chalk.red;
-  }
-}
+import { memoryTypeColor } from "../memory/format.js";
 
 function printEntry(e: MemoryEntry): void {
-  const tc = typeColor(e.type);
+  const tc = memoryTypeColor(e.type);
   console.log(`  ${tc(e.type.toUpperCase().padEnd(9))} ${chalk.bold(e.summary)}`);
   if (e.context) console.log(`    ${chalk.dim("why: " + e.context)}`);
   if (e.relatedFiles.length) {

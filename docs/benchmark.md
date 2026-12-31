@@ -169,6 +169,29 @@ npm run bench:external          # clone/update pinned checkouts, measure, report
 npm run bench:external:strict   # exit 1 on any missed label or unmatched finding
 ```
 
+The external report also records the measured **scope** (files, lines and bytes
+inside the analysed source set), false positives per KLOC, and per-category
+counts alongside the aggregate table. Scope is published because "no false
+positive inside the measured scope" is only meaningful with its size attached.
+The JSON and Markdown reports carry these fields; they are measurements of the
+same pinned run, not an estimate of field precision.
+
+### Scale and determinism
+
+```bash
+npm run bench:scale                 # default: scan src twice, compare fingerprints
+npm run bench:scale -- --root . --runs 2 --budget-ms 60000
+```
+
+`scripts/scale-check.mjs` runs the static security pass, the interprocedural
+taint pass, the type-aware taint pass and pen static analysis on the requested
+tree. It reports file/line/byte scope and per-pass timings, then runs the whole
+set again and fails if scope, issue counts or the sorted issue fingerprint
+differs between runs. Timing is reported separately and is only gated when an
+explicit `--budget-ms` is supplied on the machine running the check. Automated
+tests cover the deterministic comparison on a small fixture; the numbers are not
+a benchmark of arbitrary third-party repositories.
+
 What these numbers do not mean: twelve labels on three applications are a case study, not an
 estimate of field precision or recall. They say nothing about the Go, Ruby, PHP, Java or C#
 scanners, which have no external corpus, and one small Python application is not evidence that

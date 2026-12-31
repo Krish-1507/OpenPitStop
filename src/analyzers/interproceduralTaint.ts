@@ -2,6 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { parse } from "@babel/parser";
 import { walkFiles } from "./util.js";
+import { filterSourceFiles } from "./precision.js";
+import {
+  FRAMEWORK_REQUEST_TYPE_RE,
+  isSanitizerCallee,
+  NON_REQUEST_TYPE_RE,
+  REQUEST_OBJECT_NAMES,
+} from "./frameworkModels.js";
+import { moduleBasename } from "./securityPatterns.js";
 import { sinkRuleFor, type SinkSeverity } from "./securitySinks.js";
 import type { ScanIssue } from "./types.js";
 
@@ -22,6 +30,12 @@ import type { ScanIssue } from "./types.js";
  * invisible;
  * - a finding is an indicated lead, not proof of exploitability.
  *
+ * Source seeding is deliberately not identifier-global: a local named `request`
+ * is not a source. Parameters are seeded when their TypeScript/Flow annotation
+ * is a framework request type, or when an exported handler follows the common
+ * untyped `(req, res)` convention. Renamed untyped handlers should be typed or
+ * routed through the type-aware pass.
+ *
  * The engine is conservative in the direction of reporting: once a parameter
  * or return value is tainted, it stays tainted for the run. That can over-flag
  * unreachable branches, which is why the finding text says "indicated".
@@ -32,7 +46,7 @@ const MAX_FILES = 240;
 const MAX_BYTES = 256 * 1024;
 const MAX_PASSES = 8;
 
-const SOURCE_NAMES = new Set(["req", "request", "ctx", "context"]);
+const HANDLER_REQUEST_NAMES = new Set<string>(REQUEST_OBJECT_NAMES);
 
 interface ImportRef {
   file: string;
@@ -89,14 +103,26 @@ function propertyName(node: any): string {
   return "";
 }
 
+function requiredModule(node: any): string | null {
+  if (node?.type !== "CallExpression" || node.callee?.type !== "Identifier" || node.callee.name !== "require") {
+    return null;
+  }
+  const arg = node.arguments?.[0];
+  if (arg?.type !== "StringLiteral" || typeof arg.value !== "string") return null;
+  return moduleBasename(arg.value);
+}
+
 function calleePath(node: any): string {
   if (!node) return "";
   if (node.type === "Identifier") return node.name;
   if (node.type === "ThisExpression") return "this";
-  if (node.type === "MemberExpression") {
+  if (node.type === "CallExpression") return requiredModule(node) ?? "";
+  if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
     const object = calleePath(node.object);
     const property = propertyName(node.property);
-    return object && property ? object + "." + property : object || property;
+    if (object && property) return object + "." + property;
+    if (object) return object;
+    return property ? "." + property : "";
   }
   return "";
 }
@@ -117,7 +143,7 @@ function resolveRelative(repo: string, fromFile: string, spec: string): string |
 
 function parseFiles(repo: string): Map<string, ParsedFile> {
   const out = new Map<string, ParsedFile>();
-  for (const file of walkFiles(repo, [...CODE_EXTS]).slice(0, MAX_FILES)) {
+  for (const file of filterSourceFiles(repo, walkFiles(repo, [...CODE_EXTS])).slice(0, MAX_FILES)) {
     let content: string;
     try {
       const st = fs.statSync(file);
@@ -220,7 +246,32 @@ function isFunction(node: any): boolean {
 }
 
 function paramsOf(node: any): string[] {
-  return (node.params ?? []).map((p: any) => (p.type === "Identifier" ? p.name : "")).filter(Boolean);
+  return (node.params ?? []).map((p: any) => {
+    const target = p?.type === "AssignmentPattern" ? p.left : p?.type === "TSParameterProperty" ? p.parameter : p;
+    return target?.type === "Identifier" ? target.name : "";
+  });
+}
+
+function typeNameOf(node: any): string {
+  if (!node) return "";
+  if (node.type === "Identifier") return String(node.name ?? "");
+  if (node.type === "TSQualifiedName") {
+    const left = typeNameOf(node.left);
+    const right = String(node.right?.name ?? "");
+    return left && right ? left + "." + right : left || right;
+  }
+  if (node.type === "TSTypeReference" || node.type === "TSExpressionWithTypeArguments") {
+    return typeNameOf(node.typeName ?? node.expression);
+  }
+  if (node.type === "GenericTypeAnnotation") return typeNameOf(node.id);
+  if (node.type === "NullableTypeAnnotation") return typeNameOf(node.typeAnnotation);
+  return "";
+}
+
+function requestTypeNameOfParam(param: any): string {
+  const typeNode = param?.typeAnnotation?.typeAnnotation ?? param?.typeAnnotation;
+  const name = typeNameOf(typeNode);
+  return FRAMEWORK_REQUEST_TYPE_RE.test(name) && !NON_REQUEST_TYPE_RE.test(name) ? name : "";
 }
 
 function ensureFunction(
@@ -378,38 +429,24 @@ function resolveCall(engine: Engine, file: ParsedFile, callee: any): FuncInfo | 
   const direct = calleePath(callee);
   if (!direct) return null;
   const parts = direct.split(".");
+  const first = parts[0];
+  const localId = first ? file.locals.get(first) : undefined;
+  const importId = first ? file.imports.get(first) : undefined;
+  const imported = importId ? engine.files.get(importId.file) : undefined;
   let target: { file: ParsedFile; name: string } | null = null;
   if (parts.length === 1) {
-    const local = file.locals.get(parts[0]);
-    if (local) target = { file, name: "" };
-    else {
-      const imported = file.imports.get(parts[0]);
-      if (imported) {
-        const f = engine.files.get(imported.file);
-        if (f) target = { file: f, name: imported.name };
-      }
-    }
+    if (localId) target = { file, name: "" };
+    else if (importId && imported) target = { file: imported, name: importId.name };
   } else if (parts.length === 2) {
-    const ns = file.namespaces.get(parts[0]);
-    if (ns) {
-      const f = engine.files.get(ns);
-      if (f) target = { file: f, name: parts[1] };
-    }
-  }
-  if (!target) {
-    if (parts.length === 2 && parts[0] === "require") return null;
-    const imported = file.imports.get(parts[0]);
-    if (imported && parts.length === 2) {
-      const f = engine.files.get(imported.file);
-      if (f) target = { file: f, name: parts[1] };
-    }
+    const namespaceFile = file.namespaces.get(first);
+    const namespaceTarget = namespaceFile ? engine.files.get(namespaceFile) : undefined;
+    if (namespaceTarget) target = { file: namespaceTarget, name: parts[1] };
+    else if (first === "require") return null;
+    else if (imported) target = { file: imported, name: parts[1] };
   }
   if (!target) return null;
-  if (target.name === "" && parts[0]) {
-    const id = file.locals.get(parts[0]);
-    return id ? (engine.functions.get(id) ?? null) : null;
-  }
-  const id = target.file.exports.get(target.name ?? "");
+  if (target.name === "") return localId ? (engine.functions.get(localId) ?? null) : null;
+  const id = target.file.exports.get(target.name);
   return id ? (engine.functions.get(id) ?? null) : null;
 }
 
@@ -421,7 +458,7 @@ function isTainted(node: any, state: State, engine: Engine): boolean {
   if (!node) return false;
   switch (node.type) {
     case "Identifier":
-      return state.vars.get(node.name) === true || state.params.has(node.name) || SOURCE_NAMES.has(node.name);
+      return state.vars.get(node.name) === true || state.params.has(node.name);
     case "MemberExpression":
       return isTainted(node.object, state, engine);
     case "BinaryExpression":
@@ -468,8 +505,12 @@ function isTainted(node: any, state: State, engine: Engine): boolean {
     case "CallExpression":
     case "OptionalCallExpression": {
       const callee = node.callee;
-      const rule = sinkFor(callee);
       const args = node.arguments ?? [];
+      if (isSanitizerCallee(calleePath(callee))) {
+        args.forEach((a: any) => isTainted(a, state, engine));
+        return false;
+      }
+      const rule = sinkFor(callee);
       let argTainted: boolean[] = [];
       if (rule) {
         argTainted = args.map((a: any) => isTainted(a, state, engine));
@@ -516,7 +557,7 @@ function analyzeFunction(engine: Engine, fn: FuncInfo): { hits: SinkHit[]; retur
   let state: State = {
     file,
     fn,
-    params: new Set(fn.params.filter((_, i) => taintedParams.has(i))),
+    params: new Set(fn.params.filter((name, i) => name && taintedParams.has(i))),
     vars: new Map(),
     hits: [],
   };
@@ -654,6 +695,27 @@ export function analyzeInterproceduralTaint(repo: string): ScanIssue[] {
   collectExports(files, functions, nodeIds);
   const engine: Engine = { files, functions, paramTaint: new Map(), returnTaint: new Set() };
   const hits = new Map<string, SinkHit>();
+
+  const seedParam = (fn: FuncInfo, index: number): void => {
+    if (index < 0 || index >= fn.params.length) return;
+    const set = engine.paramTaint.get(fn.id) ?? new Set<number>();
+    set.add(index);
+    engine.paramTaint.set(fn.id, set);
+  };
+  for (const fn of functions.values()) {
+    (fn.node.params ?? []).forEach((param: any, index: number) => {
+      if (requestTypeNameOfParam(param)) seedParam(fn, index);
+    });
+  }
+  for (const file of files.values()) {
+    for (const id of new Set(file.exports.values())) {
+      const fn = functions.get(id);
+      if (!fn) continue;
+      fn.params.forEach((name, index) => {
+        if (HANDLER_REQUEST_NAMES.has(name)) seedParam(fn, index);
+      });
+    }
+  }
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const before = [...engine.paramTaint.values()].reduce((n, set) => n + set.size, 0) + engine.returnTaint.size;

@@ -234,5 +234,5 @@ feedback that matters.
 
 ---
 
-*OpenPitStop is MIT licensed. Found it useful, or found a way it breaks? Open an issue, or come
+*OpenPitStop is Apache-2.0 licensed. Found it useful, or found a way it breaks? Open an issue, or come
 extend it — `CONTRIBUTING.md` walks through adding a whole new analyzer in ~10 minutes.*

@@ -121,6 +121,28 @@ test("audit parser: exported declarations are indexed, including their calls and
   );
 });
 
+test("audit parser: an empty catch is only reported when it is undocumented", () => {
+  const parsed = parseJsFile(
+    "src/service.ts",
+    [
+      "export function documented(): void {",
+      "  try { risky(); } catch { /* best-effort cleanup */ }",
+      "}",
+      "export function undocumented(): void {",
+      "  try { risky(); } catch {}",
+      "}",
+      "export function commentElsewhere(): void {",
+      "  // comment on the try, not the catch",
+      "  try { risky(); } catch {}",
+      "}",
+    ].join("\n"),
+  );
+  assert.equal(parsed.catches.length, 3);
+  assert.equal(parsed.catches[0]?.documented, true);
+  assert.equal(parsed.catches[1]?.documented, false);
+  assert.equal(parsed.catches[2]?.documented, false);
+});
+
 test("audit parser: a type-only import used in a signature is not called unused", () => {
   const parsed = parseJsFile(
     "src/service.ts",
@@ -648,6 +670,34 @@ test("audit suppression: a suppressed finding stays visible but leaves the score
     assert.notEqual(
       invalidExpiry.report.findings.find((finding) => finding.fingerprint === target.fingerprint)?.lifecycle,
       "suppressed",
+    );
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("audit suppression: a rule and path scope suppresses only matching findings", async () => {
+  const repo = tempCopy(seeded);
+  try {
+    fs.mkdirSync(path.join(repo, ".pitstop"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, ".pitstop", "audit-suppress.json"),
+      JSON.stringify({ suppressions: [{ rule: "empty-catch", path: "src/**", reason: "scoped fixture" }] }, null, 2),
+    );
+    const scoped = await runAudit(repo, { mode: "deep", scope: [], useCache: false, persist: false });
+    const catches = scoped.report.findings.filter((finding) => finding.rule === "empty-catch");
+    assert.ok(catches.length > 0);
+    assert.equal(catches.every((finding) => finding.lifecycle === "suppressed"), true);
+    assert.equal(catches[0]?.suppression?.reason, "scoped fixture");
+
+    fs.writeFileSync(
+      path.join(repo, ".pitstop", "audit-suppress.json"),
+      JSON.stringify({ suppressions: [{ rule: "empty-catch", path: "test/**", reason: "wrong scope" }] }),
+    );
+    const unmatched = await runAudit(repo, { mode: "deep", scope: [], useCache: false, persist: false });
+    assert.equal(
+      unmatched.report.findings.filter((finding) => finding.rule === "empty-catch").every((finding) => finding.lifecycle !== "suppressed"),
+      true,
     );
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });

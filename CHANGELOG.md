@@ -2,6 +2,57 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Added
+
+- `pitstop review [ref-or-repo]` reviews the working tree (including untracked files)
+  against a base ref, separates changed-line findings from changed-file findings, and
+  writes a PR-ready Markdown packet plus sealed JSON evidence (`review-latest.md` /
+  `review-latest.json`). Quick review mode explicitly excludes tests, build, flakiness
+  and the verification stack. See `docs/review.md`.
+- Repository policy profiles: `.pitstop/profile.json` is validated and auto-loaded by
+  `pitstop gate` and `pitstop scan`, with CLI flags taking precedence. `--profile [path]`
+  overrides the default path. Supports gate `score`, `strict`, `require`,
+  `requireSignature` and scan `failOn` / `minScore`. See `docs/policy-profile.md`.
+- Expanded built-in static security coverage for Rust, C/C++ (including `.h`/headers),
+  Go, Java/Kotlin, plus the broader supported source-extension set, with regression tests
+  for dynamic shell commands and unsafe C string functions. Test-path precision now
+  recognizes Go, Rust, C/C++, Java, Kotlin, C#, PHP and Ruby conventions. These remain
+  pattern rules, not dataflow proof. See `docs/languages.md`.
+- Committed `.pitstop/suppressions.json` and `.pitstop/audit-suppress.json` so this
+  repository's intentional fixtures and by-design patterns are excluded from its own
+  score without weakening the rules for user code. Findings are fingerprint-scoped and
+  every entry carries a written reason.
+
+### Changed
+
+- Natural-language `pitstop ask "review my changes"` now routes to the dedicated
+  `pitstop review` packet; `full engineering review` still routes to `flow`.
+- Hardened the static security scanner: command-injection matching is now line-scoped
+  and ignores `execFileSync` (argv-safe by construction), and cache/repro-id hashing is
+  no longer reported as a weak-hash finding. `pitstop drive` resolves agent binaries with
+  `execFileSync` instead of a shell string.
+- Broken the remaining dependency cycles without changing behavior: holdout hashing
+  moved to `src/verify/suiteHash.ts`, finding types to `src/findings/types.ts`, and the
+  candidate context to `src/candidateContext.ts`. `pitstop scan` now reports 0 circular
+  imports.
+- Relicensed from MIT to Apache-2.0. Added a `NOTICE` file, switched the
+  `package.json` SPDX identifier to `Apache-2.0`, and updated the README badge,
+  footer and launch copy. Releases published before this change remain available
+  under their original MIT terms.
+- `report --sarif` now exports active findings only. Dismissed findings stay in
+  scan history and reports, but no longer appear as code-scanning alerts, because
+  GitHub ignores external SARIF suppressions. The SARIF builder keeps the
+  `includeSuppressed` option for callers that explicitly want them.
+- The npm tarball now includes all linked documentation, including the review,
+  policy-profile, MCP, repository-workflow and GitHub Action guides.
+
+### Fixed
+
+- The money-field rule's suggested fix no longer contains a literal request field
+  that the rule itself matches, removing a self-scan false positive.
+
 ## [1.15.0] - 2026-12-05
 
 ### Added

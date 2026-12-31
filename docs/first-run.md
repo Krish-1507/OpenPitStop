@@ -102,8 +102,9 @@ Rules:
   no longer matches and the finding is reconsidered on the next scan/check.
 - `--expires` makes a temporary acceptance expire without manual cleanup.
 - `--rule` dismisses a class; `--path` narrows it to matching repository paths.
-- Dismissed findings remain in scan history and reports, are excluded from active counts
-  and the score, and are exported to SARIF as suppressed results with the justification.
+- Dismissed findings remain in scan history and reports and are excluded from active
+  counts and the score. They are not exported to SARIF by default, because GitHub code
+  scanning ignores external SARIF suppressions and would open alerts for accepted findings.
 - An invalid suppression file fails loudly; OpenPitStop does not silently ignore it.
 
 Suppression state lives in `.pitstop/suppressions.json`. It changes scan-reuse inputs, so a
@@ -125,8 +126,9 @@ Persisted findings carry a versioned contract:
 The fingerprint changes when the finding's rule, location or underlying code line changes.
 This is what prevents an old dismissal from surviving a rewrite.
 
-`pitstop report --sarif` exports SARIF 2.1.0 with rule-level CWE/OWASP metadata, stable
-partial fingerprints, confidence/source/reachability properties and scoped suppressions.
+`pitstop report --sarif` exports active findings as SARIF 2.1.0 with rule-level CWE/OWASP
+metadata, stable partial fingerprints and confidence/source/reachability properties.
+Dismissed findings stay in scan history and reports but are excluded from the SARIF file.
 
 ## Limitations
 

@@ -1,19 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { analyzeDependencyGraph, buildEdges } from "../src/analyzers/dependencyGraph.js";
-
-function makeTempRepo(files: Record<string, string>): string {
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-graph-"));
-for (const [relative, content] of Object.entries(files)) {
-const target = path.join(root, relative);
-fs.mkdirSync(path.dirname(target), { recursive: true });
-fs.writeFileSync(target, content);
-}
-return root;
-}
+import { tmpRepo as makeTempRepo } from "./helpers/initRepo.js";
 
 test("Go graph resolves module imports to package directories", () => {
 const repo = makeTempRepo({
@@ -94,6 +84,20 @@ assert.equal(graph.status, "ok");
 assert.equal(graph.circular.length, 1);
 assert.ok(graph.circular[0].some((file) => file.endsWith("a.rs")));
 assert.ok(graph.circular[0].some((file) => file.endsWith("b.rs")));
+} finally {
+fs.rmSync(repo, { recursive: true, force: true });
+}
+});
+
+test("JS graph: a JSON import is not resolved to a sibling TypeScript file", () => {
+const repo = makeTempRepo({
+"brand.ts": "import json from './brand.json';\nexport const brand = json;\n",
+"brand.json": "{ \"name\": \"x\" }\n",
+});
+try {
+const built = buildEdges(repo);
+assert.ok(built);
+assert.equal(built.edges.get(path.join(repo, "brand.ts"))?.size, 0);
 } finally {
 fs.rmSync(repo, { recursive: true, force: true });
 }

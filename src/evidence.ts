@@ -1,4 +1,5 @@
-import { activeCandidate } from "./candidate.js";
+import { activeCandidate } from "./candidateContext.js";
+import { redactDeep } from "./security/redact.js";
 import {
   createHash,
   createPrivateKey,
@@ -200,6 +201,11 @@ export function seal<T extends object>(doc: T, of: string): T & { evidence: Open
   return { ...doc, evidence };
 }
 
+/** Redact agent-visible evidence, then attach a seal over the redacted copy. */
+export function sealRedacted<T extends object>(doc: T, of: string): T & { evidence: OpenPitStopEvidence } {
+  return seal(redactDeep(doc), of);
+}
+
 export type EvidenceStatus = "verified" | "tampered" | "missing";
 export type EvidenceSignatureStatus = "verified" | "invalid" | "unverifiable" | "absent";
 
@@ -218,6 +224,17 @@ export interface EvidenceCheck {
  * public key. Missing key material leaves the digest result intact but marks
  * the signature `unverifiable` — never `verified` by assumption.
  */
+/** Read a sealed JSON document and verify its evidence block. */
+export function checkEvidenceFile(file: string): EvidenceCheck {
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    return checkEvidence(JSON.parse(clean));
+  } catch (e: any) {
+    return { status: "tampered", digest: "", reason: e.message };
+  }
+}
+
 export function checkEvidence(value: unknown): EvidenceCheck {
   const ev = (value as { evidence?: OpenPitStopEvidence })?.evidence;
   if (!ev || typeof ev !== "object" || !ev.digest) {

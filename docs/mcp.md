@@ -1,6 +1,6 @@
-# MCP: OpenPitStop as tools inside your coding agent
+# Pitstop MCP: OpenPitStop as tools inside your coding agent
 
-`pitstop mcp` runs OpenPitStop as a [Model Context Protocol](https://modelcontextprotocol.io/)
+`pitstop mcp` (Pitstop MCP) runs OpenPitStop as a [Model Context Protocol](https://modelcontextprotocol.io/)
 server over stdio. Any MCP-capable host can call OpenPitStop to understand a repository, map
 its attack surface, run the quick static pass, reproduce a finding, read the benchmark, or ask
 for the release verdict — without leaving the editor or the agent chat.

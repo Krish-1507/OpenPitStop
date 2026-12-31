@@ -1,11 +1,10 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { ScanResult } from "../analyzers/types.js";
 import { resolveFinding, enumerateFindings } from "./ids.js";
 import { generateRepro, type ReproOutcome } from "./generate.js";
 import { generatePenRepro } from "./pen.js";
 import { runRepro, type ReproRunResult } from "./run.js";
 import { loadPenLatest, resolvePenFinding } from "../pen/store.js";
+import { loadLatestScan } from "../scanStore.js";
 
 /**
  * repro/index.ts — `pitstop repro <finding-id>`:
@@ -28,13 +27,7 @@ export interface ReproResult {
 }
 
 export function loadScan(repo: string): ScanResult | null {
-  const p = path.join(repo, ".pitstop", "scan-latest.json");
-  if (!fs.existsSync(p)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(p, "utf8")) as ScanResult;
-  } catch {
-    return null;
-  }
+  return loadLatestScan(repo);
 }
 
 export async function repro(

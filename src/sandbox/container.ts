@@ -39,7 +39,7 @@ export function stageSandboxTree(source: string, dest: string): void {
 
 export function containerArgs(stage: string, name: string, image = SANDBOX_IMAGE): string[] {
   if (stage.includes(",") || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*$/.test(image)) throw new Error("invalid sandbox mount or image");
-  return ["run", "--rm", "--pull=never", "--name", name,
+  return ["run", "-i", "--rm", "--pull=never", "--name", name,
     "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
     "--user=1000:1000", "--pids-limit=128", "--memory=1g", "--memory-swap=1g", "--cpus=2",
     "--tmpfs", "/work:rw,nosuid,nodev,size=768m,mode=1777", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
@@ -53,7 +53,62 @@ export function safeEvidenceName(name: string): boolean {
   return /^(?:ledger|pen)-[a-zA-Z0-9_.-]+\.(?:json|jsonl)$/.test(name) && !name.includes("..");
 }
 
-export async function runIsolated<T>(repo: string, kind: "pen" | "ledger" | "repro", routes?: unknown): Promise<T> {
+function safeHeaderValue(value: unknown, field: string): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/[\r\n\0]/.test(trimmed)) throw new Error(`invalid newline in dynamic pen ${field}`);
+  return trimmed.slice(0, 8192);
+}
+
+/** Explicit allowlist for options crossing the host -> sandbox boundary. */
+function sandboxPenOptions(options: unknown): Record<string, unknown> {
+  if (!options || typeof options !== "object" || Array.isArray(options)) return {};
+  const raw = options as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof raw.seed === "string" && raw.seed.trim()) out.seed = raw.seed.trim().slice(0, 200);
+  if (raw.auth && typeof raw.auth === "object" && !Array.isArray(raw.auth)) {
+    const auth = raw.auth as Record<string, unknown>;
+    const authorization = safeHeaderValue(auth.authorization, "authorization");
+    const cookie = safeHeaderValue(auth.cookie, "cookie");
+    if (authorization || cookie) {
+      out.auth = {
+        ...(authorization ? { authorization } : {}),
+        ...(cookie ? { cookie } : {}),
+      };
+    }
+  }
+  return out;
+}
+
+function sandboxRoutes(kind: "pen" | "ledger" | "repro", routes: unknown): unknown {
+  if (kind === "pen") {
+    if (!Array.isArray(routes)) return [];
+    return routes.slice(0, 500).map((route) => {
+      const r = route && typeof route === "object" ? (route as Record<string, unknown>) : {};
+      return {
+        method: typeof r.method === "string" ? r.method.slice(0, 16) : "GET",
+        path: typeof r.path === "string" ? r.path.slice(0, 2048) : "/",
+        file: typeof r.file === "string" ? r.file.slice(0, 1024) : "",
+        line: typeof r.line === "number" && Number.isFinite(r.line) ? Math.max(1, Math.floor(r.line)) : 1,
+        sensitive: r.sensitive === true,
+        loginLike: r.loginLike === true,
+      };
+    });
+  }
+  if (kind === "repro") {
+    const file = routes && typeof routes === "object" ? (routes as Record<string, unknown>).file : undefined;
+    return { file: typeof file === "string" ? file.slice(0, 1024) : "" };
+  }
+  return undefined;
+}
+
+export async function runIsolated<T>(
+  repo: string,
+  kind: "pen" | "ledger" | "repro",
+  routes?: unknown,
+  options?: unknown,
+): Promise<T> {
   const image = process.env.PITSTOP_SANDBOX_IMAGE || SANDBOX_IMAGE;
   const name = `pitstop-${randomUUID()}`;
   let stage: string | undefined;
@@ -69,8 +124,14 @@ export async function runIsolated<T>(repo: string, kind: "pen" | "ledger" | "rep
     fs.mkdirSync(tool);
     for (const entry of ["dist", "templates", "node_modules"]) stageSandboxTree(path.join(pkg, entry), path.join(tool, entry));
     fs.copyFileSync(path.join(pkg, "package.json"), path.join(tool, "package.json"));
-    fs.writeFileSync(path.join(stage, "request.json"), JSON.stringify({ kind, routes, start: process.env.PITSTOP_START }));
+    const request = {
+      kind,
+      routes: sandboxRoutes(kind, routes),
+      options: kind === "pen" ? sandboxPenOptions(options) : undefined,
+      start: process.env.PITSTOP_START ? String(process.env.PITSTOP_START).slice(0, 4096) : undefined,
+    };
     const outcome = await execa("docker", containerArgs(stage, name, image), {
+      input: JSON.stringify(request),
       timeout: 180000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
     });
     const payload = JSON.parse(outcome.stdout);

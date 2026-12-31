@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { seal, checkEvidence, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { sealRedacted, checkEvidence, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
 import { globMatches } from "../understand/index.js";
 
 /**
@@ -75,7 +75,7 @@ export function createPlan(repo: string, plan: ChangePlan): { file: string; late
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const file = path.join(outDir, `plan-${ts}.json`);
   const latest = path.join(outDir, "plan-latest.json");
-  const doc = seal({ kind: "openpitstop-change-plan", createdAt: new Date().toISOString(), ...plan }, `change plan ${plan.id}`);
+  const doc = sealRedacted({ kind: "openpitstop-change-plan", createdAt: new Date().toISOString(), ...plan }, `change plan ${plan.id}`);
   fs.writeFileSync(file, JSON.stringify(doc, null, 2));
   fs.writeFileSync(latest, JSON.stringify(doc, null, 2));
   return { file, latest, evidence: (doc as any).evidence };

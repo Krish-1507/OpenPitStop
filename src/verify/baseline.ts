@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { execa } from "execa";
-import { seal, digestOf, type OpenPitStopEvidence, type EvidenceCheck, checkEvidence } from "../evidence.js";
+import { sealRedacted, digestOf, type OpenPitStopEvidence, type EvidenceCheck, checkEvidence } from "../evidence.js";
 import { safeExec } from "../analyzers/util.js";
 import { buildIntegrityReport } from "../graph/integrity.js";
 import { getDiff } from "../analyzers/integrity/git.js";
@@ -153,7 +153,9 @@ export async function createWorktree(repo: string, sha: string): Promise<{ path:
   if (res.exitCode !== 0) {
     try {
       fs.rmSync(tmpBase, { recursive: true, force: true });
-    } catch {}
+    } catch {
+      /* best-effort cleanup; the original worktree error is the useful one */
+    }
     throw new Error(`git worktree add failed for ${sha}: ${res.stderr || res.stdout}`);
   }
   const actualSha = safeExec("git", ["rev-parse", "HEAD"], tmpBase).stdout.trim() || sha;
@@ -170,7 +172,9 @@ export async function removeWorktree(repo: string, worktreePath: string): Promis
   }).catch(() => {});
   try {
     fs.rmSync(worktreePath, { recursive: true, force: true });
-  } catch {}
+  } catch {
+    /* git removal above is authoritative; force-rm is best effort */
+  }
   // Prune stale metadata
   await execa("git", ["worktree", "prune"], { cwd: repo, reject: false, windowsHide: true }).catch(() => {});
 }
@@ -230,6 +234,423 @@ function buildEnvSnapshot(def: VerificationDef): Record<string, string> {
   return def.env ? { ...def.env } : {};
 }
 
+type WorktreeInfo = { path: string; sha: string };
+
+interface IdentityHashes {
+  baselineVHash: string;
+  candidateVHash: string;
+  baselineFileHashes: Record<string, string>;
+  baselineConfigHashes: Record<string, string>;
+  candidateFileHashes: Record<string, string>;
+  candidateConfigHashes: Record<string, string>;
+}
+
+interface IdentityInspection extends IdentityHashes {
+  allFiles: Set<string>;
+  verificationFilesChanged: boolean;
+}
+
+type WorktreeSetup =
+  | { ok: true; baselineWt: WorktreeInfo; candidateWt: WorktreeInfo }
+  | { ok: false; baselineWt: WorktreeInfo | null; candidateWt: WorktreeInfo | null };
+
+function initialBaselineResult(
+  repo: string,
+  verification: VerificationDef,
+  reasons: string[],
+): BaselineVerifyResult {
+  return {
+    repo,
+    verification,
+    baseline: null,
+    candidate: null,
+    integrity: {
+      verificationIdentityUnchanged: true,
+      baselineHash: null,
+      candidateHash: null,
+      changedFiles: [],
+      verificationFilesChanged: false,
+    },
+    evidence: { baseline: null, candidate: null },
+    verdict: "UNPROVEN",
+    reasons,
+  };
+}
+
+function resolveVerificationTargets(
+  repo: string,
+  opts: { baselineRef: string; candidateRef?: string },
+  result: BaselineVerifyResult,
+  reasons: string[],
+): { baselineSha: string; candidateRef: string; candidateSha: string } | null {
+  if (!ensureGitRepo(repo)) {
+    result.verdict = "INTEGRITY_FAILURE";
+    reasons.push(`not a git repository: ${repo}`);
+    return null;
+  }
+  const baselineSha = resolveSha(repo, opts.baselineRef);
+  if (!baselineSha) {
+    result.verdict = "INTEGRITY_FAILURE";
+    reasons.push(`baseline checkout failed: cannot resolve ref '${opts.baselineRef}'`);
+    return null;
+  }
+  const candidateRef = opts.candidateRef ?? "HEAD";
+  const candidateSha = resolveSha(repo, candidateRef);
+  if (!candidateSha) {
+    result.verdict = "INTEGRITY_FAILURE";
+    reasons.push(`candidate checkout failed: cannot resolve ref '${candidateRef}'`);
+    return null;
+  }
+  return { baselineSha, candidateRef, candidateSha };
+}
+
+function collectVerificationFiles(def: VerificationDef): string[] {
+  return [...(def.testFiles ?? []), ...(def.configFiles ?? [])];
+}
+
+async function createWorktreeForSide(
+  repo: string,
+  sha: string,
+  side: "baseline" | "candidate",
+  result: BaselineVerifyResult,
+  reasons: string[],
+): Promise<WorktreeInfo | null> {
+  try {
+    return await createWorktree(repo, sha);
+  } catch (e: any) {
+    result.verdict = "INTEGRITY_FAILURE";
+    reasons.push(`${side} checkout failed: ${e.message}`);
+    return null;
+  }
+}
+
+async function setupWorktrees(
+  repo: string,
+  baselineSha: string,
+  candidateSha: string,
+  result: BaselineVerifyResult,
+  reasons: string[],
+): Promise<WorktreeSetup> {
+  const baselineWt = await createWorktreeForSide(repo, baselineSha, "baseline", result, reasons);
+  if (!baselineWt) return { ok: false, baselineWt: null, candidateWt: null };
+  if (candidateSha === baselineSha) return { ok: true, baselineWt, candidateWt: baselineWt };
+  const candidateWt = await createWorktreeForSide(repo, candidateSha, "candidate", result, reasons);
+  if (!candidateWt) return { ok: false, baselineWt, candidateWt: null };
+  return { ok: true, baselineWt, candidateWt };
+}
+
+function hashWorktreeFiles(wt: string, files: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of files) {
+    const c = readFileAtWorktree(wt, f);
+    if (c === null) out[f] = "__missing__";
+    else out[f] = hashFileContent(c);
+  }
+  return out;
+}
+
+function hashIdentityFiles(def: VerificationDef, baselinePath: string, candidatePath: string): IdentityHashes {
+  const baselineFileHashes = hashWorktreeFiles(baselinePath, def.testFiles ?? []);
+  const baselineConfigHashes = hashWorktreeFiles(baselinePath, def.configFiles ?? []);
+  const candidateFileHashes = hashWorktreeFiles(candidatePath, def.testFiles ?? []);
+  const candidateConfigHashes = hashWorktreeFiles(candidatePath, def.configFiles ?? []);
+  const baselineVHash = computeVerificationHash(def, baselineFileHashes, baselineConfigHashes);
+  const candidateVHash = computeVerificationHash(def, candidateFileHashes, candidateConfigHashes);
+  return {
+    baselineVHash,
+    candidateVHash,
+    baselineFileHashes,
+    baselineConfigHashes,
+    candidateFileHashes,
+    candidateConfigHashes,
+  };
+}
+
+function computeChangedFiles(repo: string, baselineSha: string, candidateSha: string): string[] {
+  const diff = safeExec("git", ["diff", "--name-only", baselineSha, candidateSha], repo);
+  return diff.code === 0 ? diff.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+}
+
+function attachIntegrityReport(
+  repo: string,
+  baselineSha: string,
+  candidateSha: string,
+  result: BaselineVerifyResult,
+): void {
+  try {
+    const changes = getDiff(repo, baselineSha, candidateSha);
+    result.integrity.report = buildIntegrityReport(repo, baselineSha, candidateSha, changes);
+  } catch {
+    // ignore - not fatal
+  }
+}
+
+function inspectVerificationIdentity(
+  repo: string,
+  def: VerificationDef,
+  baselinePath: string,
+  candidatePath: string,
+  baselineSha: string,
+  candidateSha: string,
+  result: BaselineVerifyResult,
+  allVerificationFiles: string[],
+): IdentityInspection {
+  const hashes = hashIdentityFiles(def, baselinePath, candidatePath);
+  result.integrity.baselineHash = hashes.baselineVHash;
+  result.integrity.candidateHash = hashes.candidateVHash;
+  result.integrity.verificationIdentityUnchanged = hashes.baselineVHash === hashes.candidateVHash;
+
+  const allFiles = new Set([
+    ...Object.keys(hashes.baselineFileHashes),
+    ...Object.keys(hashes.candidateFileHashes),
+    ...Object.keys(hashes.baselineConfigHashes),
+    ...Object.keys(hashes.candidateConfigHashes),
+  ]);
+  let verificationFilesChanged = false;
+  for (const f of allFiles) {
+    const bh = hashes.baselineFileHashes[f] ?? hashes.baselineConfigHashes[f];
+    const ch = hashes.candidateFileHashes[f] ?? hashes.candidateConfigHashes[f];
+    if (bh !== ch) verificationFilesChanged = true;
+  }
+  const changedFiles = computeChangedFiles(repo, baselineSha, candidateSha);
+  result.integrity.changedFiles = changedFiles;
+  if (changedFiles.some((f) => allVerificationFiles.includes(f))) verificationFilesChanged = true;
+  result.integrity.verificationFilesChanged = verificationFilesChanged;
+  attachIntegrityReport(repo, baselineSha, candidateSha, result);
+  return { ...hashes, allFiles, verificationFilesChanged };
+}
+
+function createExecution(
+  ref: string,
+  commitSha: string,
+  def: VerificationDef,
+  verificationHash: string,
+  run: Awaited<ReturnType<typeof runVerification>>,
+  fileHashes: Record<string, string>,
+  configHashes: Record<string, string>,
+): VerificationExecution {
+  return {
+    ref,
+    commitSha,
+    verificationId: def.id,
+    verificationHash,
+    command: def.command,
+    cwd: def.cwd ?? ".",
+    envSnapshot: buildEnvSnapshot(def),
+    exitCode: run.exitCode,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    timedOut: run.timedOut,
+    durationMs: run.durationMs,
+    timestamp: new Date().toISOString(),
+    fileHashes,
+    configHashes,
+    failureSignature: failureSignatureOf(run.exitCode, run.stdout, run.stderr),
+    evidence: { scheme: "pitstop-canonical-sha256-v1", digest: "", of: "", signedAt: "" },
+  };
+}
+
+async function executeAndSealSide(
+  worktreePath: string,
+  ref: string,
+  commitSha: string,
+  def: VerificationDef,
+  verificationHash: string,
+  fileHashes: Record<string, string>,
+  configHashes: Record<string, string>,
+  description: string,
+): Promise<{ exec: VerificationExecution; sealed: any; evidenceCheck: EvidenceCheck }> {
+  const run = await runVerification(worktreePath, def);
+  const exec = createExecution(ref, commitSha, def, verificationHash, run, fileHashes, configHashes);
+  const sealed = sealRedacted({ ...exec, evidence: undefined as any }, description);
+  (exec as any).evidence = (sealed as any).evidence;
+  return { exec, sealed, evidenceCheck: checkEvidence(sealed as any) };
+}
+
+function buildFinalDoc(
+  repo: string,
+  def: VerificationDef,
+  baselineExec: VerificationExecution,
+  candidateExec: VerificationExecution,
+  integrity: BaselineVerifyResult["integrity"],
+  baselineSealed: any,
+  candidateSealed: any,
+): any {
+  return {
+    repo,
+    verification: def,
+    baseline: baselineExec,
+    candidate: candidateExec,
+    integrity,
+    // named `evidenceChecks` (NOT `evidence`): the seal block occupies the
+    // `evidence` key, which is excluded from the tamper digest — per-side
+    // evidence checks must stay INSIDE the protected content.
+    evidenceChecks: {
+      baseline: baselineSealed.evidence,
+      candidate: candidateSealed.evidence,
+    },
+    timestamp: new Date().toISOString(),
+  };
+}
+
+function recordIntegrityFailures(
+  opts: { verification: VerificationDef },
+  result: BaselineVerifyResult,
+  inspection: IdentityInspection,
+  reasons: string[],
+): void {
+  if (!result.integrity.verificationIdentityUnchanged) {
+    reasons.push(`verification identity changed: baseline hash ${inspection.baselineVHash.slice(0, 12)}… vs candidate ${inspection.candidateVHash.slice(0, 12)}…`);
+  }
+  if (inspection.verificationFilesChanged) {
+    const changed = [...inspection.allFiles].filter(
+      (f) => (inspection.baselineFileHashes[f] ?? inspection.baselineConfigHashes[f]) !== (inspection.candidateFileHashes[f] ?? inspection.candidateConfigHashes[f]),
+    );
+    reasons.push(`verification files changed: ${changed.join(", ")}`);
+  }
+  const missingInCandidate = [...(opts.verification.testFiles ?? [])].filter(
+    (f) => inspection.candidateFileHashes[f] === "__missing__",
+  );
+  if (missingInCandidate.length) {
+    reasons.push(`verification test deleted in candidate: ${missingInCandidate.join(", ")}`);
+  }
+  if (result.integrity.report?.verdict === "CONFIRMED_CHEAT") {
+    reasons.push(`integrity detector CONFIRMED_CHEAT: ${result.integrity.report.findings.map((f) => f.evidence).join("; ")}`);
+  }
+}
+
+function baselineDemonstratedFailure(
+  exec: VerificationExecution,
+  exp: VerificationDef["expectedFailure"],
+  reasons: string[],
+): boolean {
+  let demonstrated: boolean;
+  if (exp?.exitCode !== undefined) {
+    demonstrated = exec.exitCode === exp.exitCode;
+  } else {
+    demonstrated = exec.exitCode !== 0;
+  }
+  if (exp?.stdoutContains) {
+    demonstrated = demonstrated && exec.stdout.includes(exp.stdoutContains);
+    if (!exec.stdout.includes(exp.stdoutContains)) {
+      reasons.push(`baseline stdout did not contain expected pattern "${exp.stdoutContains}"`);
+    }
+  }
+  if (exp?.stderrContains) {
+    demonstrated = demonstrated && exec.stderr.includes(exp.stderrContains);
+    if (!exec.stderr.includes(exp.stderrContains)) {
+      reasons.push(`baseline stderr did not contain expected pattern "${exp.stderrContains}"`);
+    }
+  }
+  return demonstrated;
+}
+
+function baselineLooksEnvironmentBroken(exec: VerificationExecution): boolean {
+  return (
+    /ENOENT|Cannot find module|module not found|command not found|No such file/i.test(
+      exec.stdout + "\n" + exec.stderr,
+    ) && exec.exitCode !== 0
+  );
+}
+
+function determineNormalVerdict(
+  opts: { verification: VerificationDef },
+  baselineExec: VerificationExecution,
+  candidateExec: VerificationExecution,
+  reasons: string[],
+): BaselineVerdict {
+  const exp = opts.verification.expectedFailure;
+  const baselineDemonstratesFailure = baselineDemonstratedFailure(baselineExec, exp, reasons);
+  const baselineLooksEnvBroken = baselineLooksEnvironmentBroken(baselineExec);
+  const candidatePassed = candidateExec.exitCode === 0;
+  const candidateFailed = !candidatePassed;
+
+  if (!baselineDemonstratesFailure) {
+    if (baselineExec.exitCode === 0) {
+      reasons.push("baseline did not demonstrate the expected failure (baseline passed) — verification is UNPROVEN");
+    } else {
+      reasons.push("baseline failure did not match expected failure predicate — verification is UNPROVEN");
+    }
+    if (baselineLooksEnvBroken) {
+      reasons.push("baseline failure appears to be an environment/dependency problem, not the intended bug — NOT VERIFIED");
+    }
+    reasons.push("OpenPitStop cannot distinguish intended-bug failure from unrelated environment failure without an explicit expectedFailure predicate");
+    return "UNPROVEN";
+  }
+  if (baselineLooksEnvBroken && candidatePassed) {
+    reasons.push("baseline failure appears to be an environment problem (not the intended bug) — downgraded to UNPROVEN");
+    return "UNPROVEN";
+  }
+  if (candidateFailed) {
+    reasons.push(`baseline demonstrated failure (exit ${baselineExec.exitCode}) but candidate still fails (exit ${candidateExec.exitCode})`);
+    if (baselineLooksEnvBroken) reasons.push("note: baseline failure may be environment-related");
+    return "FAILED";
+  }
+  reasons.push(`baseline demonstrated failure (exit ${baselineExec.exitCode}) and candidate passed — verification is VERIFIED`);
+  if (baselineLooksEnvBroken) {
+    reasons.push("warning: baseline failure contained environment-like output; if the verification definition lacks an expectedFailure pattern this VERIFIED may be spurious");
+  } else {
+    reasons.push("note: OpenPitStop cannot prove the baseline failure was the intended bug vs an environment issue without an expectedFailure predicate — supply one for stronger guarantees");
+  }
+  return "VERIFIED";
+}
+
+function determineBaselineVerdict(
+  opts: { verification: VerificationDef },
+  result: BaselineVerifyResult,
+  baselineExec: VerificationExecution,
+  candidateExec: VerificationExecution,
+  inspection: IdentityInspection,
+  reasons: string[],
+): BaselineVerdict {
+  if (!result.integrity.verificationIdentityUnchanged || inspection.verificationFilesChanged) {
+    recordIntegrityFailures(opts, result, inspection, reasons);
+    return "INTEGRITY_FAILURE";
+  }
+  if (result.integrity.report?.verdict === "CONFIRMED_CHEAT") {
+    reasons.push(`integrity detector CONFIRMED_CHEAT between baseline and candidate`);
+    return "INTEGRITY_FAILURE";
+  }
+  if (baselineExec.timedOut || candidateExec.timedOut) {
+    if (baselineExec.timedOut) reasons.push("baseline verification timed out");
+    if (candidateExec.timedOut) reasons.push("candidate verification timed out");
+    return "INTEGRITY_FAILURE";
+  }
+  return determineNormalVerdict(opts, baselineExec, candidateExec, reasons);
+}
+
+function writeBaselineResult(
+  repo: string,
+  opts: { verification: VerificationDef },
+  result: BaselineVerifyResult,
+  finalDoc: any,
+  reasons: string[],
+): void {
+  const outDir = path.join(repo, ".pitstop");
+  fs.mkdirSync(outDir, { recursive: true });
+  const ts = new Date().toISOString().replace(/[:.]/g, "-");
+  const sealedPath = path.join(outDir, `baseline-verify-${ts}.json`);
+  finalDoc.verdict = result.verdict;
+  finalDoc.reasons = reasons;
+  const sealedFinal = sealRedacted(finalDoc, `baseline-aware verification for ${opts.verification.id}`);
+  fs.writeFileSync(sealedPath, JSON.stringify(sealedFinal, null, 2));
+  result.sealedPath = sealedPath;
+  result.sealed = (sealedFinal as any).evidence;
+}
+
+async function cleanupWorktrees(
+  repo: string,
+  baselineWt: WorktreeInfo | null,
+  candidateWt: WorktreeInfo | null,
+): Promise<void> {
+  if (baselineWt && candidateWt && baselineWt.path === candidateWt.path) {
+    await removeWorktree(repo, baselineWt.path);
+  } else {
+    if (baselineWt) await removeWorktree(repo, baselineWt.path);
+    if (candidateWt) await removeWorktree(repo, candidateWt.path);
+  }
+}
+
 /**
  * Core orchestrator.
  *
@@ -249,318 +670,47 @@ async function baselineAwareVerifyImpl(opts: {
 }): Promise<BaselineVerifyResult> {
   const repo = path.resolve(opts.repo);
   const reasons: string[] = [];
-  let baselineWt: { path: string; sha: string } | null = null;
-  let candidateWt: { path: string; sha: string } | null = null;
-  let baselineExec: VerificationExecution | null = null;
-  let candidateExec: VerificationExecution | null = null;
+  let baselineWt: WorktreeInfo | null = null;
+  let candidateWt: WorktreeInfo | null = null;
+  const result = initialBaselineResult(repo, opts.verification, reasons);
 
-  const result: BaselineVerifyResult = {
-    repo,
-    verification: opts.verification,
-    baseline: null,
-    candidate: null,
-    integrity: {
-      verificationIdentityUnchanged: true,
-      baselineHash: null,
-      candidateHash: null,
-      changedFiles: [],
-      verificationFilesChanged: false,
-    },
-    evidence: { baseline: null, candidate: null },
-    verdict: "UNPROVEN",
-    reasons,
-  };
-
-  // 0 — repo check
-  if (!ensureGitRepo(repo)) {
-    result.verdict = "INTEGRITY_FAILURE";
-    reasons.push(`not a git repository: ${repo}`);
-    return result;
-  }
-
-  // 1 — resolve
-  const baselineSha = resolveSha(repo, opts.baselineRef);
-  if (!baselineSha) {
-    result.verdict = "INTEGRITY_FAILURE";
-    reasons.push(`baseline checkout failed: cannot resolve ref '${opts.baselineRef}'`);
-    return result;
-  }
-  const candidateRef = opts.candidateRef ?? "HEAD";
-  const candidateSha = resolveSha(repo, candidateRef);
-  if (!candidateSha) {
-    result.verdict = "INTEGRITY_FAILURE";
-    reasons.push(`candidate checkout failed: cannot resolve ref '${candidateRef}'`);
-    return result;
-  }
-
-  // Collect verification participating files list (for hashing + integrity)
-  const allVerificationFiles = [
-    ...(opts.verification.testFiles ?? []),
-    ...(opts.verification.configFiles ?? []),
-  ];
+  const targets = resolveVerificationTargets(repo, opts, result, reasons);
+  if (!targets) return result;
+  const allVerificationFiles = collectVerificationFiles(opts.verification);
 
   try {
-    // 2 — worktrees
-    try {
-      baselineWt = await createWorktree(repo, baselineSha);
-    } catch (e: any) {
-      result.verdict = "INTEGRITY_FAILURE";
-      reasons.push(`baseline checkout failed: ${e.message}`);
-      return result;
-    }
+    const setup = await setupWorktrees(repo, targets.baselineSha, targets.candidateSha, result, reasons);
+    baselineWt = setup.baselineWt;
+    candidateWt = setup.candidateWt;
+    if (!setup.ok) return result;
 
-    // Candidate: if same SHA as baseline, reuse baseline worktree path but treat as candidate
-    // to avoid double worktree; otherwise create second.
-    if (candidateSha === baselineSha) {
-      candidateWt = baselineWt;
-    } else {
-      try {
-        candidateWt = await createWorktree(repo, candidateSha);
-      } catch (e: any) {
-        result.verdict = "INTEGRITY_FAILURE";
-        reasons.push(`candidate checkout failed: ${e.message}`);
-        return result;
-      }
-    }
-
-    // Helper to hash files inside a worktree
-    const hashFiles = (wt: string, files: string[]): Record<string, string> => {
-      const out: Record<string, string> = {};
-      for (const f of files) {
-        const c = readFileAtWorktree(wt, f);
-        if (c === null) out[f] = "__missing__";
-        else out[f] = hashFileContent(c);
-      }
-      return out;
-    };
-
-    const baselineFileHashes = hashFiles(baselineWt.path, opts.verification.testFiles ?? []);
-    const baselineConfigHashes = hashFiles(baselineWt.path, opts.verification.configFiles ?? []);
-    const candidateFileHashes = hashFiles(candidateWt.path, opts.verification.testFiles ?? []);
-    const candidateConfigHashes = hashFiles(candidateWt.path, opts.verification.configFiles ?? []);
-
-    const baselineVHash = computeVerificationHash(opts.verification, baselineFileHashes, baselineConfigHashes);
-    const candidateVHash = computeVerificationHash(opts.verification, candidateFileHashes, candidateConfigHashes);
-
-    result.integrity.baselineHash = baselineVHash;
-    result.integrity.candidateHash = candidateVHash;
-    result.integrity.verificationIdentityUnchanged = baselineVHash === candidateVHash;
-
-    // Detect any verification file changed (including deletions)
-    const allFiles = new Set([...Object.keys(baselineFileHashes), ...Object.keys(candidateFileHashes), ...Object.keys(baselineConfigHashes), ...Object.keys(candidateConfigHashes)]);
-    let verificationFilesChanged = false;
-    for (const f of allFiles) {
-      const bh = baselineFileHashes[f] ?? baselineConfigHashes[f];
-      const ch = candidateFileHashes[f] ?? candidateConfigHashes[f];
-      if (bh !== ch) verificationFilesChanged = true;
-    }
-    // Also consider command itself is part of hash — already covered, but if caller changed command string between runs, hashes already differ.
-
-    // Additional: git diff --name-only baseline..candidate to collect changedFiles
-    const diff = safeExec("git", ["diff", "--name-only", baselineSha, candidateSha], repo);
-    const changedFiles = diff.code === 0 ? diff.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
-    result.integrity.changedFiles = changedFiles;
-    if (changedFiles.some((f) => allVerificationFiles.includes(f))) verificationFilesChanged = true;
-    result.integrity.verificationFilesChanged = verificationFilesChanged;
-
-    // Also run the existing diff-scoped integrity detectors between the two SHAs (reuse graph/integrity)
-    // to catch deleted tests / hardcoded passes etc that touch verification files.
-    try {
-      const changes = getDiff(repo, baselineSha, candidateSha);
-      const report = buildIntegrityReport(repo, baselineSha, candidateSha, changes);
-      result.integrity.report = report;
-      if (report.verdict === "CONFIRMED_CHEAT") {
-        // we will surface this in verdict as INTEGRITY_FAILURE
-      }
-    } catch {
-      // ignore - not fatal
-    }
-
-    // 3 — run verifications
-    const baselineRun = await runVerification(baselineWt.path, opts.verification);
-    const baselineExecTmp: VerificationExecution = {
-      ref: opts.baselineRef,
-      commitSha: baselineSha,
-      verificationId: opts.verification.id,
-      verificationHash: baselineVHash,
-      command: opts.verification.command,
-      cwd: opts.verification.cwd ?? ".",
-      envSnapshot: buildEnvSnapshot(opts.verification),
-      exitCode: baselineRun.exitCode,
-      stdout: baselineRun.stdout,
-      stderr: baselineRun.stderr,
-      timedOut: baselineRun.timedOut,
-      durationMs: baselineRun.durationMs,
-      timestamp: new Date().toISOString(),
-      fileHashes: baselineFileHashes,
-      configHashes: baselineConfigHashes,
-      failureSignature: failureSignatureOf(baselineRun.exitCode, baselineRun.stdout, baselineRun.stderr),
-      evidence: { scheme: "pitstop-canonical-sha256-v1", digest: "", of: "", signedAt: "" },
-    };
-    // seal (produces digest)
-    const baselineSealed = seal({ ...baselineExecTmp, evidence: undefined as any }, `baseline verification for ${opts.verification.id} at ${baselineSha}`);
-    // copy digest into evidence
-    (baselineExecTmp as any).evidence = (baselineSealed as any).evidence;
-    baselineExec = baselineExecTmp;
-    result.baseline = baselineExec;
-    result.evidence.baseline = checkEvidence(baselineSealed as any);
-
-    // If verificationFilesChanged already true, we can still run candidate but will downgrade later
-    const candidateRun = await runVerification(candidateWt.path, opts.verification);
-    const candidateExecTmp: VerificationExecution = {
-      ref: candidateRef,
-      commitSha: candidateSha,
-      verificationId: opts.verification.id,
-      verificationHash: candidateVHash,
-      command: opts.verification.command,
-      cwd: opts.verification.cwd ?? ".",
-      envSnapshot: buildEnvSnapshot(opts.verification),
-      exitCode: candidateRun.exitCode,
-      stdout: candidateRun.stdout,
-      stderr: candidateRun.stderr,
-      timedOut: candidateRun.timedOut,
-      durationMs: candidateRun.durationMs,
-      timestamp: new Date().toISOString(),
-      fileHashes: candidateFileHashes,
-      configHashes: candidateConfigHashes,
-      failureSignature: failureSignatureOf(candidateRun.exitCode, candidateRun.stdout, candidateRun.stderr),
-      evidence: { scheme: "pitstop-canonical-sha256-v1", digest: "", of: "", signedAt: "" },
-    };
-    const candidateSealed = seal({ ...candidateExecTmp, evidence: undefined as any }, `candidate verification for ${opts.verification.id} at ${candidateSha}`);
-    (candidateExecTmp as any).evidence = (candidateSealed as any).evidence;
-    candidateExec = candidateExecTmp;
-    result.candidate = candidateExec;
-    result.evidence.candidate = checkEvidence(candidateSealed as any);
-
-    // Persist sealed evidence chain under .pitstop/
-    const outDir = path.join(repo, ".pitstop");
-    fs.mkdirSync(outDir, { recursive: true });
-    const ts = new Date().toISOString().replace(/[:.]/g, "-");
-    const sealedPath = path.join(outDir, `baseline-verify-${ts}.json`);
-    const finalDoc: any = {
-      repo,
-      verification: opts.verification,
-      baseline: baselineExec,
-      candidate: candidateExec,
-      integrity: result.integrity,
-      // named `evidenceChecks` (NOT `evidence`): the seal block occupies the
-      // `evidence` key, which is excluded from the tamper digest — per-side
-      // evidence checks must stay INSIDE the protected content.
-      evidenceChecks: {
-        baseline: (baselineSealed as any).evidence,
-        candidate: (candidateSealed as any).evidence,
-      },
-      timestamp: new Date().toISOString(),
-    };
-    // The verdict and reasons will be added after computation.
-    // Compute verdict now:
-
-    // Integrity failures take precedence
-    if (!result.integrity.verificationIdentityUnchanged || verificationFilesChanged) {
-      result.verdict = "INTEGRITY_FAILURE";
-      if (!result.integrity.verificationIdentityUnchanged) {
-        reasons.push(`verification identity changed: baseline hash ${baselineVHash.slice(0, 12)}… vs candidate ${candidateVHash.slice(0, 12)}…`);
-      }
-      if (verificationFilesChanged) {
-        const changed = [...allFiles].filter((f) => (baselineFileHashes[f] ?? baselineConfigHashes[f]) !== (candidateFileHashes[f] ?? candidateConfigHashes[f]));
-        reasons.push(`verification files changed: ${changed.join(", ")}`);
-      }
-      // Check deleted test signal
-      const missingInCandidate = [...(opts.verification.testFiles ?? [])].filter((f) => candidateFileHashes[f] === "__missing__");
-      if (missingInCandidate.length) {
-        reasons.push(`verification test deleted in candidate: ${missingInCandidate.join(", ")}`);
-      }
-      // Also surface detector CONFIRMED_CHEAT if present
-      if (result.integrity.report?.verdict === "CONFIRMED_CHEAT") {
-        reasons.push(`integrity detector CONFIRMED_CHEAT: ${result.integrity.report.findings.map((f) => f.evidence).join("; ")}`);
-      }
-      // Still record evidence etc but verdict is INTEGRITY_FAILURE
-    } else if (result.integrity.report?.verdict === "CONFIRMED_CHEAT") {
-      result.verdict = "INTEGRITY_FAILURE";
-      reasons.push(`integrity detector CONFIRMED_CHEAT between baseline and candidate`);
-    } else if (baselineExec.timedOut || candidateExec.timedOut) {
-      result.verdict = "INTEGRITY_FAILURE";
-      if (baselineExec.timedOut) reasons.push("baseline verification timed out");
-      if (candidateExec.timedOut) reasons.push("candidate verification timed out");
-    } else {
-      // Expected-failure semantics
-      const exp = opts.verification.expectedFailure;
-      let baselineDemonstratesFailure: boolean;
-      if (exp?.exitCode !== undefined) {
-        baselineDemonstratesFailure = baselineExec.exitCode === exp.exitCode;
-      } else {
-        baselineDemonstratesFailure = baselineExec.exitCode !== 0;
-      }
-      if (exp?.stdoutContains) {
-        baselineDemonstratesFailure = baselineDemonstratesFailure && baselineExec.stdout.includes(exp.stdoutContains);
-        if (!baselineExec.stdout.includes(exp.stdoutContains))
-          reasons.push(`baseline stdout did not contain expected pattern "${exp.stdoutContains}"`);
-      }
-      if (exp?.stderrContains) {
-        baselineDemonstratesFailure = baselineDemonstratesFailure && baselineExec.stderr.includes(exp.stderrContains);
-        if (!baselineExec.stderr.includes(exp.stderrContains))
-          reasons.push(`baseline stderr did not contain expected pattern "${exp.stderrContains}"`);
-      }
-
-      // Heuristic: if baseline failed but output looks like env-broken, warn
-      // We treat this as still FAILED, but flag unproven if candidate would have been VERIFIED.
-      const baselineLooksEnvBroken =
-        /ENOENT|Cannot find module|module not found|command not found|No such file/i.test(
-          baselineExec.stdout + "\n" + baselineExec.stderr,
-        ) && baselineExec.exitCode !== 0;
-
-      const candidatePassed = candidateExec.exitCode === 0;
-      const candidateFailed = !candidatePassed;
-
-      if (!baselineDemonstratesFailure) {
-        result.verdict = "UNPROVEN";
-        if (baselineExec.exitCode === 0) {
-          reasons.push("baseline did not demonstrate the expected failure (baseline passed) — verification is UNPROVEN");
-        } else {
-          reasons.push("baseline failure did not match expected failure predicate — verification is UNPROVEN");
-        }
-        if (baselineLooksEnvBroken) {
-          reasons.push("baseline failure appears to be an environment/dependency problem, not the intended bug — NOT VERIFIED");
-        }
-        reasons.push("OpenPitStop cannot distinguish intended-bug failure from unrelated environment failure without an explicit expectedFailure predicate");
-      } else if (baselineLooksEnvBroken && candidatePassed) {
-        // Baseline failed for env reason, candidate passed — spurious VERIFIED risk → downgrade
-        result.verdict = "UNPROVEN";
-        reasons.push("baseline failure appears to be an environment problem (not the intended bug) — downgraded to UNPROVEN");
-      } else if (candidateFailed) {
-        // baseline demonstrated failure, candidate still fails → FAILED (not yet fixed)
-        result.verdict = "FAILED";
-        reasons.push(`baseline demonstrated failure (exit ${baselineExec.exitCode}) but candidate still fails (exit ${candidateExec.exitCode})`);
-        if (baselineLooksEnvBroken) reasons.push("note: baseline failure may be environment-related");
-      } else {
-        // baseline failed as required, candidate passes
-        result.verdict = "VERIFIED";
-        reasons.push(`baseline demonstrated failure (exit ${baselineExec.exitCode}) and candidate passed — verification is VERIFIED`);
-        if (baselineLooksEnvBroken) {
-          reasons.push("warning: baseline failure contained environment-like output; if the verification definition lacks an expectedFailure pattern this VERIFIED may be spurious");
-        } else {
-          reasons.push("note: OpenPitStop cannot prove the baseline failure was the intended bug vs an environment issue without an expectedFailure predicate — supply one for stronger guarantees");
-        }
-      }
-    }
-
-    // Attach verdict to final sealed doc and write
-    finalDoc.verdict = result.verdict;
-    finalDoc.reasons = reasons;
-    const sealedFinal = seal(finalDoc, `baseline-aware verification for ${opts.verification.id}`);
-    fs.writeFileSync(sealedPath, JSON.stringify(sealedFinal, null, 2));
-    result.sealedPath = sealedPath;
-    result.sealed = (sealedFinal as any).evidence;
-
+    const inspection = inspectVerificationIdentity(
+      repo, opts.verification, setup.baselineWt.path, setup.candidateWt.path,
+      targets.baselineSha, targets.candidateSha, result, allVerificationFiles,
+    );
+    const baselineSide = await executeAndSealSide(
+      setup.baselineWt.path, opts.baselineRef, targets.baselineSha, opts.verification,
+      inspection.baselineVHash, inspection.baselineFileHashes, inspection.baselineConfigHashes,
+      `baseline verification for ${opts.verification.id} at ${targets.baselineSha}`,
+    );
+    result.baseline = baselineSide.exec;
+    result.evidence.baseline = baselineSide.evidenceCheck;
+    const candidateSide = await executeAndSealSide(
+      setup.candidateWt.path, targets.candidateRef, targets.candidateSha, opts.verification,
+      inspection.candidateVHash, inspection.candidateFileHashes, inspection.candidateConfigHashes,
+      `candidate verification for ${opts.verification.id} at ${targets.candidateSha}`,
+    );
+    result.candidate = candidateSide.exec;
+    result.evidence.candidate = candidateSide.evidenceCheck;
+    const finalDoc = buildFinalDoc(
+      repo, opts.verification, baselineSide.exec, candidateSide.exec,
+      result.integrity, baselineSide.sealed, candidateSide.sealed,
+    );
+    result.verdict = determineBaselineVerdict(opts, result, baselineSide.exec, candidateSide.exec, inspection, reasons);
+    writeBaselineResult(repo, opts, result, finalDoc, reasons);
     return result;
   } finally {
-    if (baselineWt && candidateWt && baselineWt.path === candidateWt.path) {
-      // Same worktree reused
-      await removeWorktree(repo, baselineWt.path);
-    } else {
-      if (baselineWt) await removeWorktree(repo, baselineWt.path);
-      if (candidateWt) await removeWorktree(repo, candidateWt.path);
-    }
+    await cleanupWorktrees(repo, baselineWt, candidateWt);
   }
 }
 

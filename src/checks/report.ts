@@ -1,7 +1,7 @@
-import path from "node:path";
+import { relativePath } from "../relativePath.js";
 import chalk from "chalk";
 import boxen from "boxen";
-import type { ScanResult } from "../analyzers/types.js";
+import type { ScanIssue, ScanResult } from "../analyzers/types.js";
 import type { GateDecision } from "../verify/gateMatrix.js";
 import type { StackResult } from "../verify/stack.js";
 import type { ProjectDetection } from "../onboarding/detect.js";
@@ -9,6 +9,7 @@ import type { FindingConfidence, FindingRisk, FindingSeverity } from "../finding
 import { impactFor } from "../findings/schema.js";
 import { computeScore } from "../report/score.js";
 import { findingIdFor } from "../repro/ids.js";
+import { redactText } from "../security/redact.js";
 
 export type CheckMode = "quick" | "deep" | "ship";
 
@@ -74,6 +75,8 @@ export interface CheckReport {
     suppressed: number;
     groups: CheckGroup[];
     top: CheckFinding[];
+    /** Complete ranked list, requested only by callers such as `pitstop review`. */
+    all?: CheckFinding[];
   };
   verification: {
     verdict: "passed" | "failed" | "partial" | "not-run";
@@ -127,11 +130,6 @@ function groupOf(source: string, type: string): CheckFinding["group"] {
   return "security";
 }
 
-function rel(repo: string, file?: string): string | undefined {
-  if (!file) return undefined;
-  return (path.isAbsolute(file) ? path.relative(repo, file) : file).replace(/\\/g, "/");
-}
-
 function baseFinding(
   repo: string,
   input: {
@@ -153,7 +151,7 @@ function baseFinding(
     confidence: (input.confidence as FindingConfidence) ?? "unknown",
     title: input.title ?? (category.split(/[._/-]+/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ") || "Finding"),
     description: input.description.replace(/^\[(?:indicated|proven|heuristic)\]\s*/i, ""),
-    file: rel(repo, input.file),
+    file: relativePath(repo, input.file),
     line: input.line,
     impact: impactFor({ type: input.type, category: input.category, severity: input.severity, description: input.description }),
     reproduction: input.addressable === false
@@ -170,35 +168,25 @@ function baseFinding(
   };
 }
 
-export function collectCheckFindings(repo: string, scan: ScanResult): CheckFinding[] {
-  const findings: CheckFinding[] = [];
-  for (const issue of scan.security.issues) {
+function pushIssueFindings(
+  repo: string,
+  findings: CheckFinding[],
+  issues: ScanIssue[],
+  source: string,
+  type?: string,
+): void {
+  for (const issue of issues) {
     if (!issue.id) continue;
     findings.push(baseFinding(repo, {
-      id: issue.id, source: "security", type: issue.type, category: issue.category,
+      id: issue.id, source, type: type ?? issue.type, category: issue.category,
       severity: issue.severity, confidence: issue.confidence, description: issue.description,
       file: issue.file, line: issue.line, fix: issue.fix, title: issue.title,
       sourceTool: issue.sourceTool, reachability: issue.reachability, risk: issue.risk,
     }));
   }
-  for (const issue of scan.accessibility.issues) {
-    if (!issue.id) continue;
-    findings.push(baseFinding(repo, {
-      id: issue.id, source: "a11y", type: issue.type, category: issue.category,
-      severity: issue.severity, confidence: issue.confidence, description: issue.description,
-      file: issue.file, line: issue.line, fix: issue.fix, title: issue.title,
-      sourceTool: issue.sourceTool, reachability: issue.reachability, risk: issue.risk,
-    }));
-  }
-  for (const issue of scan.reliability.raceSmells) {
-    if (!issue.id) continue;
-    findings.push(baseFinding(repo, {
-      id: issue.id, source: "reliability", type: "race-condition", category: issue.category,
-      severity: issue.severity, confidence: issue.confidence, description: issue.description,
-      file: issue.file, line: issue.line, fix: issue.fix, title: issue.title,
-      sourceTool: issue.sourceTool, reachability: issue.reachability, risk: issue.risk,
-    }));
-  }
+}
+
+function pushFlakyFindings(repo: string, findings: CheckFinding[], scan: ScanResult): void {
   for (const flake of scan.reliability.flakyTests) {
     if (!flake.id) continue;
     findings.push(baseFinding(repo, {
@@ -207,15 +195,9 @@ export function collectCheckFindings(repo: string, scan: ScanResult): CheckFindi
       file: flake.file,
     }));
   }
-  for (const issue of scan.devex.unusedExports) {
-    if (!issue.id) continue;
-    findings.push(baseFinding(repo, {
-      id: issue.id, source: "devex", type: "unused-export", category: issue.category,
-      severity: issue.severity, confidence: issue.confidence, description: issue.description,
-      file: issue.file, line: issue.line, fix: issue.fix, title: issue.title,
-      sourceTool: issue.sourceTool, reachability: issue.reachability, risk: issue.risk,
-    }));
-  }
+}
+
+function pushDuplicateFunctionFindings(repo: string, findings: CheckFinding[], scan: ScanResult): void {
   for (const duplicate of scan.devex.duplicateFunctions) {
     const id = `devex-${duplicate.files[0]?.file ?? "duplicate"}`;
     findings.push(baseFinding(repo, {
@@ -226,8 +208,11 @@ export function collectCheckFindings(repo: string, scan: ScanResult): CheckFindi
       addressable: false,
     }));
   }
+}
+
+function pushDependencyCycleFindings(repo: string, findings: CheckFinding[], scan: ScanResult): void {
   for (const cycle of scan.dependencyGraph.circular) {
-    const files = cycle.map((file) => rel(repo, file) ?? file);
+    const files = cycle.map((file) => relativePath(repo, file) ?? file);
     findings.push(baseFinding(repo, {
       id: findingIdFor("graph", "circular", cycle[0], files.join(" → ")), source: "graph", type: "circular", severity: "medium",
       description: `circular dependency: ${files.join(" → ")}`,
@@ -235,6 +220,9 @@ export function collectCheckFindings(repo: string, scan: ScanResult): CheckFindi
       fix: "Break the cycle by moving the shared contract to a lower-level module and importing it from both sides.",
     }));
   }
+}
+
+function pushDuplicationCloneFindings(repo: string, findings: CheckFinding[], scan: ScanResult): void {
   for (const clone of scan.duplication.clones) {
     findings.push(baseFinding(repo, {
       id: `duplication-${clone.files[0] ?? "clone"}`, source: "duplication", type: "duplication",
@@ -243,16 +231,31 @@ export function collectCheckFindings(repo: string, scan: ScanResult): CheckFindi
       addressable: false,
     }));
   }
-  if (scan.ledger) {
-    for (const evidence of scan.ledger.evidence) {
-      if (!evidence.doubleCharged || !evidence.id) continue;
-      findings.push(baseFinding(repo, {
-        id: evidence.id, source: "ledger", type: evidence.scenario, severity: "critical",
-        description: evidence.summary, file: evidence.endpointFile,
-        fix: "Enforce idempotency at the write boundary: persist the idempotency key atomically before charging and return the original result on replay.",
-      }));
-    }
+}
+
+function pushLedgerFindings(repo: string, findings: CheckFinding[], scan: ScanResult): void {
+  if (!scan.ledger) return;
+  for (const evidence of scan.ledger.evidence) {
+    if (!evidence.doubleCharged || !evidence.id) continue;
+    findings.push(baseFinding(repo, {
+      id: evidence.id, source: "ledger", type: evidence.scenario, severity: "critical",
+      description: evidence.summary, file: evidence.endpointFile,
+      fix: "Enforce idempotency at the write boundary: persist the idempotency key atomically before charging and return the original result on replay.",
+    }));
   }
+}
+
+export function collectCheckFindings(repo: string, scan: ScanResult): CheckFinding[] {
+  const findings: CheckFinding[] = [];
+  pushIssueFindings(repo, findings, scan.security.issues, "security");
+  pushIssueFindings(repo, findings, scan.accessibility.issues, "a11y");
+  pushIssueFindings(repo, findings, scan.reliability.raceSmells, "reliability", "race-condition");
+  pushFlakyFindings(repo, findings, scan);
+  pushIssueFindings(repo, findings, scan.devex.unusedExports, "devex", "unused-export");
+  pushDuplicateFunctionFindings(repo, findings, scan);
+  pushDependencyCycleFindings(repo, findings, scan);
+  pushDuplicationCloneFindings(repo, findings, scan);
+  pushLedgerFindings(repo, findings, scan);
   return findings.sort((a, b) =>
     (b.risk?.score ?? 0) - (a.risk?.score ?? 0) ||
     severityRank(a.severity) - severityRank(b.severity) ||
@@ -294,50 +297,147 @@ function skippedChecks(scan: ScanResult): CheckSkipped[] {
   return skipped;
 }
 
-function buildVerification(scan: ScanResult, stack: StackResult | undefined): CheckReport["verification"] {
-  const items: CheckVerificationItem[] = [];
-  if (stack) {
-    for (const layer of stack.layers) {
-      const label = layer.kind.charAt(0).toUpperCase() + layer.kind.slice(1);
-      const detail = layer.status === "SKIPPED"
-        ? layer.skipReason ?? "not configured"
-        : layer.diagnosis?.category === "none"
-          ? `${layer.command}${layer.counts ? ` · ${layer.counts.passed}/${layer.counts.total}` : ""}`
-          : `${layer.command}${layer.diagnosis?.summary ? ` · ${layer.diagnosis.summary}` : ""}`;
-      items.push({
-        id: layer.kind,
-        label,
-        status: layer.status === "PASS" ? "passed" : layer.status === "FAIL" ? "failed" : "skipped",
-        detail,
-      });
-    }
-  } else {
-    items.push({
-      id: "tests",
-      label: "Tests",
-      status: scan.tests.status === "ok" ? (scan.tests.failed > 0 ? "failed" : "passed") : "not-run",
-      detail: scan.tests.status === "ok"
-        ? `${scan.tests.passed}/${scan.tests.total} passed`
-        : scan.tests.note ?? "not run",
-    });
-    const buildStatus = scan.perf.status === "ok" ? "passed" : scan.perf.status === "error" ? "failed" : "not-run";
-    items.push({
-      id: "build",
-      label: "Build",
-      status: buildStatus,
-      detail: scan.perf.status === "ok"
-        ? `${scan.perf.buildTimeMs ?? "?"} ms`
-        : scan.perf.note ?? "not run",
-    });
-    items.push({ id: "typecheck", label: "Typecheck", status: "not-run", detail: "run `pitstop check ship .` to include typecheck and lint" });
-    items.push({ id: "lint", label: "Lint", status: "not-run", detail: "run `pitstop check ship .` to include typecheck and lint" });
+function layerDetail(layer: StackResult["layers"][number]): string {
+  if (layer.status === "SKIPPED") return layer.skipReason ?? "not configured";
+  if (layer.diagnosis?.category === "none") {
+    return `${layer.command}${layer.counts ? ` · ${layer.counts.passed}/${layer.counts.total}` : ""}`;
   }
+  return `${layer.command}${layer.diagnosis?.summary ? ` · ${layer.diagnosis.summary}` : ""}`;
+}
 
+function layerItemStatus(status: StackResult["layers"][number]["status"]): CheckVerificationItem["status"] {
+  return status === "PASS" ? "passed" : status === "FAIL" ? "failed" : "skipped";
+}
+
+function layerVerificationItem(layer: StackResult["layers"][number]): CheckVerificationItem {
+  const label = layer.kind.charAt(0).toUpperCase() + layer.kind.slice(1);
+  return {
+    id: layer.kind,
+    label,
+    status: layerItemStatus(layer.status),
+    detail: layerDetail(layer),
+  };
+}
+
+function snapshotTestItem(scan: ScanResult): CheckVerificationItem {
+  const tested = scan.tests.status === "ok";
+  return {
+    id: "tests",
+    label: "Tests",
+    status: tested ? (scan.tests.failed > 0 ? "failed" : "passed") : "not-run",
+    detail: tested ? `${scan.tests.passed}/${scan.tests.total} passed` : scan.tests.note ?? "not run",
+  };
+}
+
+function snapshotBuildItem(scan: ScanResult): CheckVerificationItem {
+  const buildStatus = scan.perf.status === "ok" ? "passed" : scan.perf.status === "error" ? "failed" : "not-run";
+  return {
+    id: "build",
+    label: "Build",
+    status: buildStatus,
+    detail: scan.perf.status === "ok" ? `${scan.perf.buildTimeMs ?? "?"} ms` : scan.perf.note ?? "not run",
+  };
+}
+
+function pushSnapshotItems(scan: ScanResult, items: CheckVerificationItem[]): void {
+  items.push(snapshotTestItem(scan));
+  items.push(snapshotBuildItem(scan));
+  items.push({ id: "typecheck", label: "Typecheck", status: "not-run", detail: "run `pitstop check ship .` to include typecheck and lint" });
+  items.push({ id: "lint", label: "Lint", status: "not-run", detail: "run `pitstop check ship .` to include typecheck and lint" });
+}
+
+function verificationVerdict(items: CheckVerificationItem[]): CheckReport["verification"]["verdict"] {
   const failed = items.some((item) => item.status === "failed");
   const passed = items.some((item) => item.status === "passed");
   const incomplete = items.some((item) => item.status === "not-run" || item.status === "skipped");
-  const verdict = failed ? "failed" : !passed ? "not-run" : incomplete ? "partial" : "passed";
-  return { verdict, items };
+  return failed ? "failed" : !passed ? "not-run" : incomplete ? "partial" : "passed";
+}
+
+function buildVerification(scan: ScanResult, stack: StackResult | undefined): CheckReport["verification"] {
+  const items: CheckVerificationItem[] = [];
+  if (stack) {
+    for (const layer of stack.layers) items.push(layerVerificationItem(layer));
+  } else {
+    pushSnapshotItems(scan, items);
+  }
+  return { verdict: verificationVerdict(items), items };
+}
+
+function pushGateNextStep(steps: CheckNextStep[], gate: GateDecision | undefined): void {
+  if (!gate || gate.verdict === "VERIFIED") return;
+  const reason = gate.reasons[0] ?? "the release gate is not satisfied";
+  steps.push({
+    label: "Resolve the release gate",
+    command: "pitstop gate --strict --score 60",
+    why: reason,
+  });
+}
+
+function pushAddressableTopSteps(steps: CheckNextStep[], top: CheckFinding): void {
+  const sensitive = top.group === "security" && ["critical", "high"].includes(top.severity);
+  steps.push({
+    label: sensitive ? "Review the highest-risk security finding" : "Review the highest-priority finding",
+    command: `pitstop inspect ${top.id}`,
+    why: `${top.severity.toUpperCase()} ${top.title}${top.file ? ` at ${top.file}${top.line ? `:${top.line}` : ""}` : ""}: ${top.impact}`,
+  });
+  steps.push({
+    label: "Prepare a reproduction before changing code",
+    command: `pitstop repro ${top.id}`,
+    why: "A failing-first reproduction is the evidence that separates a real fix from a plausible-looking edit.",
+  });
+}
+
+function pushAggregateTopStep(steps: CheckNextStep[], top: CheckFinding): void {
+  steps.push({
+    label: "Review the aggregate finding",
+    command: "pitstop check deep .",
+    why: `${top.severity.toUpperCase()} ${top.title}${top.file ? ` at ${top.file}` : ""}: ${top.impact} This finding has no single reproduction id, so review the cited files and the full check report.`,
+  });
+}
+
+function pushTopNextSteps(steps: CheckNextStep[], top: CheckFinding | undefined): void {
+  if (!top) return;
+  if (top.addressable) {
+    pushAddressableTopSteps(steps, top);
+    return;
+  }
+  pushAggregateTopStep(steps, top);
+}
+
+function pushSkippedNextStep(steps: CheckNextStep[], skipped: CheckSkipped[]): void {
+  if (skipped.length === 0) return;
+  steps.push({
+    label: "Make skipped checks runnable",
+    command: "pitstop doctor .",
+    why: `${skipped.length} check(s) did not run; their results are not evidence of absence.`,
+  });
+}
+
+function pushModeNextStep(steps: CheckNextStep[], mode: CheckMode): void {
+  if (mode === "quick") {
+    steps.push({
+      label: "Run a deeper audit",
+      command: "pitstop check deep .",
+      why: "Adds tests, build, flaky detection and reliability checks that the quick pass intentionally skips.",
+    });
+    return;
+  }
+  if (mode === "deep") {
+    steps.push({
+      label: "Check release readiness",
+      command: "pitstop check ship .",
+      why: "Adds typecheck, lint, the verification stack and the strict release gate.",
+    });
+  }
+}
+
+function pushFallbackNextStep(steps: CheckNextStep[]): void {
+  if (steps.length > 0) return;
+  steps.push({
+    label: "Keep the baseline current",
+    command: "pitstop check quick .",
+    why: "No active findings were found. Re-run after changes and configure CI with `pitstop ci` for continuous evidence.",
+  });
 }
 
 function nextStepsFor(input: {
@@ -348,60 +448,11 @@ function nextStepsFor(input: {
 }): { steps: CheckNextStep[]; recommendation: string } {
   const steps: CheckNextStep[] = [];
   const top = input.findings.find((finding) => finding.addressable) ?? input.findings[0];
-  if (input.gate && input.gate.verdict !== "VERIFIED") {
-    const reason = input.gate.reasons[0] ?? "the release gate is not satisfied";
-    steps.push({
-      label: "Resolve the release gate",
-      command: "pitstop gate --strict --score 60",
-      why: reason,
-    });
-  }
-  if (top && top.addressable) {
-    const sensitive = top.group === "security" && ["critical", "high"].includes(top.severity);
-    steps.push({
-      label: sensitive ? "Review the highest-risk security finding" : "Review the highest-priority finding",
-      command: `pitstop inspect ${top.id}`,
-      why: `${top.severity.toUpperCase()} ${top.title}${top.file ? ` at ${top.file}${top.line ? `:${top.line}` : ""}` : ""}: ${top.impact}`,
-    });
-    steps.push({
-      label: "Prepare a reproduction before changing code",
-      command: `pitstop repro ${top.id}`,
-      why: "A failing-first reproduction is the evidence that separates a real fix from a plausible-looking edit.",
-    });
-  } else if (top) {
-    steps.push({
-      label: "Review the aggregate finding",
-      command: "pitstop check deep .",
-      why: `${top.severity.toUpperCase()} ${top.title}${top.file ? ` at ${top.file}` : ""}: ${top.impact} This finding has no single reproduction id, so review the cited files and the full check report.`,
-    });
-  }
-  if (input.skipped.length > 0) {
-    steps.push({
-      label: "Make skipped checks runnable",
-      command: "pitstop doctor .",
-      why: `${input.skipped.length} check(s) did not run; their results are not evidence of absence.`,
-    });
-  }
-  if (input.mode === "quick") {
-    steps.push({
-      label: "Run a deeper audit",
-      command: "pitstop check deep .",
-      why: "Adds tests, build, flaky detection and reliability checks that the quick pass intentionally skips.",
-    });
-  } else if (input.mode === "deep") {
-    steps.push({
-      label: "Check release readiness",
-      command: "pitstop check ship .",
-      why: "Adds typecheck, lint, the verification stack and the strict release gate.",
-    });
-  }
-  if (steps.length === 0) {
-    steps.push({
-      label: "Keep the baseline current",
-      command: "pitstop check quick .",
-      why: "No active findings were found. Re-run after changes and configure CI with `pitstop ci` for continuous evidence.",
-    });
-  }
+  pushGateNextStep(steps, input.gate);
+  pushTopNextSteps(steps, top);
+  pushSkippedNextStep(steps, input.skipped);
+  pushModeNextStep(steps, input.mode);
+  pushFallbackNextStep(steps);
   const deduped = steps.filter((step, index) => steps.findIndex((candidate) => candidate.command === step.command) === index);
   const recommendation = deduped[0]?.why ?? "No active findings in the checks that ran; keep the baseline current and re-run after changes.";
   return { steps: deduped.slice(0, 4), recommendation };
@@ -416,6 +467,7 @@ export function buildCheckReport(input: {
   understandingPath?: string;
   stack?: StackResult;
   gate?: GateDecision;
+  includeAllFindings?: boolean;
 }): CheckReport {
   const findings = collectCheckFindings(input.repo, input.scan);
   const groups = groupFindings(findings);
@@ -454,6 +506,7 @@ export function buildCheckReport(input: {
       suppressed: input.scan.dismissed?.length ?? 0,
       groups,
       top: findings.slice(0, 5),
+      all: input.includeAllFindings ? findings : undefined,
     },
     verification,
     skipped: uniqueSkipped,
@@ -493,16 +546,26 @@ function verificationMark(status: CheckVerificationItem["status"]): string {
   }
 }
 
-/** Compact terminal summary; detailed finding evidence lives in `pitstop inspect`. */
-export function renderCheck(report: CheckReport): string {
-  const lines: string[] = [];
-  const title = report.mode === "quick" ? "Quick Check" : report.mode === "deep" ? "Deep Audit" : "Ship Check";
+function checkTitle(mode: CheckMode): string {
+  return mode === "quick" ? "Quick Check" : mode === "deep" ? "Deep Audit" : "Ship Check";
+}
+
+function gitSummary(project: ProjectDetection): string {
+  if (!project.git.isRepo) return "not a git repository";
+  return `${project.git.branch ?? "detached"}${project.git.hasCommits ? "" : " (no commits yet)"}`;
+}
+
+function scoreSummary(report: CheckReport): string {
+  const skipped = report.score.analyzed < report.score.total
+    ? chalk.dim(` · ${report.score.total - report.score.analyzed} categor(ies) skipped`)
+    : "";
+  return `  score: ${chalk.bold(`${report.score.value}/100 (${report.score.grade})`)}${skipped}`;
+}
+
+function pushProjectLines(lines: string[], report: CheckReport): void {
   lines.push(`${chalk.bold("Project")}: ${report.project.name} ${chalk.dim(`(${report.project.type})`)}`);
   lines.push(`${chalk.bold("Location")}: ${chalk.cyan(report.project.displayPath)}`);
-  const git = report.project.git.isRepo
-    ? `${report.project.git.branch ?? "detached"}${report.project.git.hasCommits ? "" : " (no commits yet)"}`
-    : "not a git repository";
-  lines.push(`${chalk.bold("Git")}: ${git}`);
+  lines.push(`${chalk.bold("Git")}: ${gitSummary(report.project)}`);
   lines.push(`${chalk.bold("Package manager")}: ${report.project.packageManager}`);
   lines.push("");
   lines.push(chalk.bold("Project understanding: complete"));
@@ -512,10 +575,12 @@ export function renderCheck(report: CheckReport): string {
   const commands = Object.entries(report.project.verificationCommands);
   if (commands.length > 0) lines.push(`  available commands: ${commands.map(([name, command]) => `${name}: ${command}`).join(" · ")}`);
   if (report.project.architectureConfig) lines.push(`  architecture rules: ${report.project.architectureConfig}`);
-  lines.push(`  score: ${chalk.bold(`${report.score.value}/100 (${report.score.grade})`)}${report.score.analyzed < report.score.total ? chalk.dim(` · ${report.score.total - report.score.analyzed} categor(ies) skipped`) : ""}`);
+  lines.push(scoreSummary(report));
   if (report.mode === "quick") lines.push(chalk.dim("  quick baseline saved; `pitstop check deep .` replaces it with a full scan"));
   lines.push("");
+}
 
+function pushFindingsLines(lines: string[], report: CheckReport): void {
   lines.push(chalk.bold("Findings:"));
   const active = report.findings.total;
   if (active === 0) {
@@ -531,51 +596,57 @@ export function renderCheck(report: CheckReport): string {
   }
   if (report.findings.suppressed > 0) lines.push(`  ${chalk.dim(`${report.findings.suppressed} dismissed finding(s) kept for audit; they do not affect the score.`)}`);
   lines.push("");
+}
 
-  const top = report.findings.top[0];
-  if (top) {
-    const paint = severityPaint(top.severity);
-    lines.push(chalk.bold("Highest priority:"));
-    lines.push(`  ${paint(top.severity.toUpperCase())} · ${chalk.bold(top.title)}${top.file ? chalk.cyan(` — ${top.file}${top.line ? `:${top.line}` : ""}`) : ""}`);
-    lines.push(`  What: ${top.description}`);
-    lines.push(`  Why it matters: ${top.impact}`);
-    lines.push(`  Confidence: ${top.confidence} · evidence: ${top.sourceTool}`);
-    if (top.risk) {
-      lines.push(`  Risk: ${top.risk.level} (${top.risk.score}/100) — ${top.risk.reasons.join("; ")}`);
-    }
-    if (top.reachability === "reachable") {
-      lines.push(`  Reachability: ${chalk.yellow("reachable")} — the cited file also contains a discovered HTTP route; review the path, not just the line.`);
-    }
-    lines.push(`  Fix: ${top.suggestedFix}`);
-    lines.push(
-      top.addressable
-        ? `  Inspect: ${chalk.cyan(`pitstop inspect ${top.id}`)}`
-        : `  ${chalk.dim("This aggregate finding has no single reproduction id; review the cited files and the full report.")}`,
-    );
-    lines.push("");
+function pushTopFindingLines(lines: string[], top: CheckFinding | undefined): void {
+  if (!top) return;
+  const paint = severityPaint(top.severity);
+  lines.push(chalk.bold("Highest priority:"));
+  lines.push(`  ${paint(top.severity.toUpperCase())} · ${chalk.bold(top.title)}${top.file ? chalk.cyan(` — ${top.file}${top.line ? `:${top.line}` : ""}`) : ""}`);
+  lines.push(`  What: ${top.description}`);
+  lines.push(`  Why it matters: ${top.impact}`);
+  lines.push(`  Confidence: ${top.confidence} · evidence: ${top.sourceTool}`);
+  if (top.risk) {
+    lines.push(`  Risk: ${top.risk.level} (${top.risk.score}/100) — ${top.risk.reasons.join("; ")}`);
   }
+  if (top.reachability === "reachable") {
+    lines.push(`  Reachability: ${chalk.yellow("reachable")} — the cited file also contains a discovered HTTP route; review the path, not just the line.`);
+  }
+  lines.push(`  Fix: ${top.suggestedFix}`);
+  lines.push(
+    top.addressable
+      ? `  Inspect: ${chalk.cyan(`pitstop inspect ${top.id}`)}`
+      : `  ${chalk.dim("This aggregate finding has no single reproduction id; review the cited files and the full report.")}`,
+  );
+  lines.push("");
+}
 
+function pushVerificationLines(lines: string[], report: CheckReport): void {
   lines.push(chalk.bold("Verification:"));
   for (const item of report.verification.items) {
     lines.push(`  ${item.label}: ${verificationMark(item.status)} ${chalk.dim(`— ${item.detail}`)}`);
   }
   lines.push("");
+}
 
-  if (report.skipped.length > 0) {
-    lines.push(chalk.bold("Skipped checks (not evidence of absence):"));
-    for (const skipped of report.skipped) {
-      lines.push(`  ${chalk.yellow(skipped.area)}: ${chalk.dim(skipped.reason)}`);
-    }
-    lines.push("");
+function pushSkippedLines(lines: string[], report: CheckReport): void {
+  if (report.skipped.length === 0) return;
+  lines.push(chalk.bold("Skipped checks (not evidence of absence):"));
+  for (const skipped of report.skipped) {
+    lines.push(`  ${chalk.yellow(skipped.area)}: ${chalk.dim(skipped.reason)}`);
   }
+  lines.push("");
+}
 
-  if (report.gate) {
-    const gateColor = report.gate.verdict === "VERIFIED" ? chalk.green : report.gate.verdict === "CHEAT" ? chalk.red : chalk.yellow;
-    lines.push(chalk.bold("Release gate:") + ` ${gateColor.bold(report.gate.verdict)}`);
-    for (const reason of report.gate.reasons.slice(0, 3)) lines.push(`  ${chalk.dim("—")} ${reason}`);
-    lines.push("");
-  }
+function pushGateLines(lines: string[], report: CheckReport): void {
+  if (!report.gate) return;
+  const gateColor = report.gate.verdict === "VERIFIED" ? chalk.green : report.gate.verdict === "CHEAT" ? chalk.red : chalk.yellow;
+  lines.push(chalk.bold("Release gate:") + ` ${gateColor.bold(report.gate.verdict)}`);
+  for (const reason of report.gate.reasons.slice(0, 3)) lines.push(`  ${chalk.dim("—")} ${reason}`);
+  lines.push("");
+}
 
+function pushNextStepLines(lines: string[], report: CheckReport): void {
   lines.push(chalk.bold("Recommended next step:"));
   lines.push(`  ${report.recommendation}`);
   lines.push("");
@@ -584,12 +655,25 @@ export function renderCheck(report: CheckReport): string {
     lines.push(`  ${index + 1}. ${step.label} ${chalk.cyan(`(${step.command})`)}`);
     lines.push(`     ${chalk.dim(step.why)}`);
   });
+}
 
-  return boxen(lines.join("\n"), {
+/** Compact terminal summary; detailed finding evidence lives in `pitstop inspect`. */
+export function renderCheck(report: CheckReport): string {
+  const lines: string[] = [];
+  const title = checkTitle(report.mode);
+  pushProjectLines(lines, report);
+  pushFindingsLines(lines, report);
+  pushTopFindingLines(lines, report.findings.top[0]);
+  pushVerificationLines(lines, report);
+  pushSkippedLines(lines, report);
+  pushGateLines(lines, report);
+  pushNextStepLines(lines, report);
+
+  return redactText(boxen(lines.join("\n"), {
     title: ` PITSTOP — ${title} `,
     titleAlignment: "center",
     borderStyle: "double",
     padding: 1,
     borderColor: report.verification.verdict === "failed" || report.gate?.verdict === "FAILED" ? "red" : "cyan",
-  });
+  }));
 }

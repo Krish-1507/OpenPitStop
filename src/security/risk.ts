@@ -29,11 +29,7 @@ const HIGH_RISK_CLASSES = new Set([
   "ci-write-all", "config-literal-secret",
 ]);
 
-function relative(repo: string, file?: string): string | undefined {
-  if (!file) return undefined;
-  return (path.isAbsolute(file) ? path.relative(repo, file) : file).replace(/\\/g, "/");
-}
-
+import { relativePath } from "../relativePath.js";
 function level(score: number): FindingRisk["level"] {
   if (score >= 85) return "critical";
   if (score >= 70) return "high";
@@ -49,7 +45,7 @@ export function assessRisk(repoInput: string, issues: ScanIssue[]): ScanIssue[] 
   try {
     routeFiles = new Set(
       findRoutes(repo)
-        .map((route) => relative(repo, route.file))
+        .map((route) => relativePath(repo, route.file))
         .filter((file): file is string => Boolean(file)),
     );
   } catch {
@@ -57,7 +53,7 @@ export function assessRisk(repoInput: string, issues: ScanIssue[]): ScanIssue[] 
   }
 
   for (const issue of issues) {
-    const file = relative(repo, issue.file);
+    const file = relativePath(repo, issue.file);
     const reachable = issue.reachability === "reachable" || Boolean(file && routeFiles.has(file));
     if (reachable) issue.reachability = "reachable";
     else if (!issue.reachability) issue.reachability = "unknown";

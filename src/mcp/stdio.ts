@@ -1,5 +1,6 @@
 import { createInterface, type Interface } from "node:readline";
 import type { Readable } from "node:stream";
+import { redactText } from "../security/redact.js";
 
 /**
  * Stdio transport for the MCP server. stdout carries only JSON-RPC responses
@@ -17,7 +18,16 @@ export async function serveStdio(
   for await (const line of rl) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const response = await handle(trimmed);
-    if (response) output.write(response + "\n");
+    let response: string | null;
+    try {
+      response = await handle(trimmed);
+    } catch {
+      response = JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32603, message: "Internal error" },
+      });
+    }
+    if (response) output.write(redactText(response) + "\n");
   }
 }

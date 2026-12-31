@@ -5,6 +5,8 @@ import path from "node:path";
 import { computeImpact, type ChangeImpact } from "../architecture/impact.js";
 import { getDiff } from "../analyzers/integrity/git.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
+import { renderHeader, renderLimits, renderRouteSection } from "./renderCommon.js";
 
 const STATUS_MARK: Record<string, string> = {
   added: chalk.green("+"),
@@ -15,9 +17,7 @@ const STATUS_MARK: Record<string, string> = {
 
 export function renderImpact(impact: ChangeImpact): string {
   const lines: string[] = [];
-  lines.push(chalk.bold("OpenPitStop change impact"));
-  lines.push(chalk.dim(path.relative(process.cwd(), impact.repo) || "."));
-  lines.push("");
+  renderHeader(lines, "OpenPitStop change impact", impact.repo);
 
   lines.push(`${chalk.bold("Changed")} (${impact.changed.length})`);
   for (const change of impact.changed) {
@@ -53,14 +53,13 @@ export function renderImpact(impact: ChangeImpact): string {
   );
   lines.push("");
 
-  lines.push(`${chalk.bold("Routes at risk")} (${impact.routes.length})`);
-  if (impact.routes.length === 0) lines.push(chalk.dim("  none of the affected files defines an HTTP route"));
-  for (const route of impact.routes.slice(0, 20)) {
-    const sensitive = route.sensitive ? chalk.yellow(" sensitive") : "";
-    lines.push(`  ${route.method.padEnd(6)} ${route.path}${sensitive} — ${route.file}:${route.line}`);
-  }
-  if (impact.routes.length > 20) lines.push(chalk.dim(`  … ${impact.routes.length - 20} more`));
-  lines.push("");
+  renderRouteSection(
+    lines,
+    `Routes at risk (${impact.routes.length})`,
+    impact.routes,
+    "none of the affected files defines an HTTP route",
+    20,
+  );
 
   lines.push(`${chalk.bold("Tests to run")} (${impact.tests.length})`);
   if (impact.tests.length === 0) lines.push(chalk.dim("  no test file imports an affected file or pairs with a changed file name"));
@@ -84,8 +83,7 @@ export function renderImpact(impact: ChangeImpact): string {
     lines.push(`     ${chalk.dim(recommendation.why)}`);
   });
   lines.push("");
-  lines.push(chalk.dim("Limits:"));
-  for (const limit of impact.limits) lines.push(chalk.dim(`  - ${limit}`));
+  renderLimits(lines, impact.limits);
   return lines.join("\n");
 }
 
@@ -130,22 +128,22 @@ export const impact = new Command("impact")
     });
 
     if (opts.json) {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(redactDeep(result), null, 2));
       return;
     }
 
-    console.log(renderImpact(result));
+    console.log(redactText(renderImpact(result)));
 
     const breadth = result.summary.dependents === 0 ? "contained" : result.summary.dependents <= 5 ? "local" : "wide";
     const color = result.constraints.some((constraint) => constraint.kind !== "boundary") ? "yellow" : breadth === "wide" ? "cyan" : "green";
     console.log(
       "\n" +
-        boxen(
+        redactText(boxen(
           `${chalk.bold(breadth)} — ${result.changed.length} changed file(s), ${result.summary.dependents} dependent(s), ${result.summary.modules} module(s)\n` +
             `${result.summary.routes} route(s) · ${result.summary.tests} test file(s) · ${result.summary.constraints} constraint(s)\n\n` +
             chalk.dim("a green suite on the changed files is not evidence about their dependents — run the recommended checks in order"),
           { title: " IMPACT ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: color as any },
-        ),
+        )),
     );
 
     addEntry(repo, {

@@ -12,26 +12,19 @@ import { grade as auditGrade } from "../audit/score.js";
 import { runVerifyStack } from "../verify/stack.js";
 import { checkScanReuse, scanInputs, snapshotRepo } from "../scanCache.js";
 import { correlate } from "../graph/correlate.js";
-import { relevantEntriesForFiles, type MemoryType } from "../memory/store.js";
+import { relevantEntriesForFiles } from "../memory/store.js";
 import { stampFindings, findingIdFor } from "../repro/ids.js";
 import { computeScore, type ScoreResult } from "../report/score.js";
 import { createSpinner } from "../ui/spinner.js";
-import { seal } from "../evidence.js";
+import { sealRedacted } from "../evidence.js";
+import { redactDeep, redactText } from "../security/redact.js";
 import { applySuppressions } from "../findings/suppressions.js";
+import { loadPolicyProfile, type ProfileScanPolicy } from "../policy/profile.js";
 import type { ScanCheck, ScanCheckStatus, ScanGate, ScanGateFailOn, ScanResult } from "../analyzers/types.js";
 import { SEVERITY_ORDER, type AuditReport, type FindingSeverity } from "../audit/types.js";
 import type { StackLayerResult, StackResult } from "../verify/stack.js";
 
-function memTypeColor(t: MemoryType): (s: string) => string {
-  switch (t) {
-    case "decision":
-      return chalk.cyan;
-    case "fix":
-      return chalk.green;
-    case "rejection":
-      return chalk.red;
-  }
-}
+import { memoryTypeColor } from "../memory/format.js";
 
 function rel(repo: string, p?: string): string {
   return p ? path.relative(repo, path.resolve(repo, p)) : "";
@@ -74,11 +67,12 @@ function skippedLine(status: string, note?: string): string {
   return `skipped — ${note ?? "unavailable"}${hint ? ` · ${chalk.cyan(hint)}` : ""}`;
 }
 
-export function renderBox(r: ScanResult): string {
-  const lines: string[] = [];
-
+function scoreSummaryLine(r: ScanResult): string {
   const sc = computeScore(r);
   const paint = scorePaint(sc);
+  if (r.audit && r.audit.coverage.sourceFiles === 0) {
+    return `${label("OpenPitStop Score")}: ${chalk.dim("not scored — no auditable source files")}`;
+  }
   const skippedHint = sc.cap
     ? chalk.yellow(` · capped at ${sc.cap.value}: ${sc.cap.reasons.join(", ")}`)
     : sc.analyzed < sc.total
@@ -94,275 +88,265 @@ export function renderBox(r: ScanResult): string {
     failedVerification.length > 0
       ? chalk.red(` · ${failedVerification.map((layer) => layer.kind).join("+")} failed`)
       : "";
-  if (r.audit && r.audit.coverage.sourceFiles === 0) {
-    lines.push(`${label("OpenPitStop Score")}: ${chalk.dim("not scored — no auditable source files")}`);
-  } else {
-    lines.push(
-      `${label("OpenPitStop Score")}: ${paint.bold(`${sc.score}/100 (${sc.grade})`)}${verificationHint}${skippedHint}`,
-    );
-  }
-  lines.push("");
+  return `${label("OpenPitStop Score")}: ${paint.bold(`${sc.score}/100 (${sc.grade})`)}${verificationHint}${skippedHint}`;
+}
 
+function dependencyGraphLine(r: ScanResult): string {
   const dg = r.dependencyGraph;
-  if (dg.status === "ok") {
-    if (dg.circular.length > 0) {
-      const cyc = dg.circular[0].map((f) => rel(r.repo, f)).join(" → ");
-      lines.push(
-        `${label("Dependency Graph")}: ${chalk.red(`${dg.circular.length} circular`)} — ${cyc}`,
-      );
-    } else {
-      const top = dg.mostDependedOn[0];
-      const topStr = top ? `${top.file} (${top.count} dependents)` : "no hubs";
-      lines.push(
-        `${label("Dependency Graph")}: ${chalk.green("0 circular")} — clean · ${topStr} · ${dg.orphans.length} orphans`,
-      );
-    }
-  } else {
-    lines.push(
-      `${label("Dependency Graph")}: ${chalk.yellow(skippedLine(dg.status, dg.note))}`,
-    );
+  if (dg.status !== "ok") {
+    return `${label("Dependency Graph")}: ${chalk.yellow(skippedLine(dg.status, dg.note))}`;
   }
+  if (dg.circular.length > 0) {
+    const cyc = dg.circular[0].map((f) => rel(r.repo, f)).join(" → ");
+    return `${label("Dependency Graph")}: ${chalk.red(`${dg.circular.length} circular`)} — ${cyc}`;
+  }
+  const top = dg.mostDependedOn[0];
+  const topStr = top ? `${top.file} (${top.count} dependents)` : "no hubs";
+  return `${label("Dependency Graph")}: ${chalk.green("0 circular")} — clean · ${topStr} · ${dg.orphans.length} orphans`;
+}
 
-  const securityClusterCount = r.clusters.filter((c) =>
+function securityClusterCounts(r: ScanResult): { clusters: number; symptoms: number } {
+  const clusters = r.clusters.filter((c) =>
     [c.rootCause, ...c.symptoms].some((f) => f.source === "security"),
   ).length;
-  const clusteredSecurity = r.clusters.reduce(
-    (n, c) =>
-      n + [c.rootCause, ...c.symptoms].filter((f) => f.source === "security").length,
+  const symptoms = r.clusters.reduce(
+    (n, c) => n + [c.rootCause, ...c.symptoms].filter((f) => f.source === "security").length,
     0,
   );
+  return { clusters, symptoms };
+}
+
+function securityLine(r: ScanResult): string {
   const sec = r.security;
-  if (sec.status === "ok") {
-    if (sec.issues.length > 0) {
-      if (securityClusterCount > 0) {
-        lines.push(
-          `${label("Security")}: ${chalk.red(`${securityClusterCount} root cause(s)`)} → ${clusteredSecurity} symptoms (see below)`,
-        );
-      } else {
-        const i = sec.issues[0];
-        const loc = i.file
-          ? ` (${rel(r.repo, i.file)}${i.line ? ":" + i.line : ""})`
-          : "";
-        lines.push(
-          `${label("Security")}: ${chalk.red(`${sec.issues.length} issues`)} — ${i.severity} ${i.type}: ${i.description}${loc} [${chalk.dim(findingIdFor("security", i.type, i.file, i.description))}]`,
-        );
-      }    } else {
-      lines.push(`${label("Security")}: ${chalk.green("0 issues")} — clean`);
-    }
-  } else {
-    lines.push(
-      `${label("Security")}: ${chalk.yellow(skippedLine(sec.status, sec.note))}`,
-    );
+  if (sec.status !== "ok") {
+    return `${label("Security")}: ${chalk.yellow(skippedLine(sec.status, sec.note))}`;
   }
-
-  if (r.dismissed && r.dismissed.length > 0) {
-    lines.push(
-      `${label("Dismissed")}: ${chalk.yellow(`${r.dismissed.length} suppressed`)} — kept for audit; excluded from the score`,
-    );
+  if (sec.issues.length === 0) {
+    return `${label("Security")}: ${chalk.green("0 issues")} — clean`;
   }
+  const clusterCounts = securityClusterCounts(r);
+  if (clusterCounts.clusters > 0) {
+    return `${label("Security")}: ${chalk.red(`${clusterCounts.clusters} root cause(s)`)} → ${clusterCounts.symptoms} symptoms (see below)`;
+  }
+  const i = sec.issues[0];
+  const loc = i.file
+    ? ` (${rel(r.repo, i.file)}${i.line ? ":" + i.line : ""})`
+    : "";
+  return `${label("Security")}: ${chalk.red(`${sec.issues.length} issues`)} — ${i.severity} ${i.type}: ${i.description}${loc} [${chalk.dim(findingIdFor("security", i.type, i.file, i.description))}]`;
+}
 
+function dismissedLine(r: ScanResult): string | null {
+  if (!r.dismissed || r.dismissed.length === 0) return null;
+  return `${label("Dismissed")}: ${chalk.yellow(`${r.dismissed.length} suppressed`)} — kept for audit; excluded from the score`;
+}
+
+function ledgerLine(r: ScanResult): string | null {
   const lg = r.ledger;
-  if (lg) {
-    if (lg.status === "ok") {
-      const proven = lg.evidence.filter((e) => e.doubleCharged);
-      if (proven.length > 0) {
-        const e = proven[0];
-        const evFile = e.evidenceFile
-          ? rel(r.repo, e.evidenceFile)
-          : "";
-        lines.push(
-          `${label("Ledger")}: ${chalk.red(`PROVEN: ${e.summary}`)} — see ${chalk.dim(evFile)} for full request/response logs`,
-        );
-      } else {
-        lines.push(
-          `${label("Ledger")}: ${chalk.green(`${lg.endpoints.length} endpoint(s) probed`)} — 0 double-charges (idempotency holds)`,
-        );
-      }
-    } else {
-      lines.push(
-        `${label("Ledger")}: ${chalk.yellow(lg.status)} — ${lg.note ?? "ledger mode aborted"}`,
-      );
+  if (!lg) return null;
+  if (lg.status !== "ok") {
+    return `${label("Ledger")}: ${chalk.yellow(lg.status)} — ${lg.note ?? "ledger mode aborted"}`;
+  }
+  const proven = lg.evidence.filter((e) => e.doubleCharged);
+  if (proven.length > 0) {
+    const e = proven[0];
+    const evFile = e.evidenceFile ? rel(r.repo, e.evidenceFile) : "";
+    return `${label("Ledger")}: ${chalk.red(`PROVEN: ${e.summary}`)} — see ${chalk.dim(evFile)} for full request/response logs`;
+  }
+  return `${label("Ledger")}: ${chalk.green(`${lg.endpoints.length} endpoint(s) probed`)} — 0 double-charges (idempotency holds)`;
+}
+
+function rootCauseLines(r: ScanResult): string[] {
+  if (r.clusters.length === 0) return [];
+  const lines: string[] = [""];
+  const totalSymptoms = r.clusters.reduce((s, c) => s + c.symptoms.length, 0);
+  lines.push(
+    `${label("Root Causes")}: ${r.clusters.length} root cause(s) → ${totalSymptoms} symptom(s)`,
+  );
+  r.clusters.slice(0, 3).forEach((c, i) => {
+    const rc = `${c.rootCause.severity.toUpperCase()} ${c.rootCause.type}${c.rootCause.id ? ` [${c.rootCause.id}]` : ""}`;
+    const shared = c.sharedFiles.slice(0, 3).join(", ");
+    lines.push(`    ${i + 1}. ${chalk.red(rc)}: ${c.rootCause.description}`);
+    lines.push(`       → ${c.symptoms.length} symptom(s) · shared: ${chalk.dim(shared)}`);
+    const mem = relevantEntriesForFiles(r.repo, c.sharedFiles);
+    for (const m of mem.slice(0, 3)) {
+      const mc = memoryTypeColor(m.type);
+      lines.push(`       ${chalk.dim("↳ recall:")} ${mc(m.type)} — ${m.summary}`);
     }
-  }
+  });
+  return lines;
+}
 
-  if (r.clusters.length > 0) {
-    lines.push("");
-    const totalSymptoms = r.clusters.reduce((s, c) => s + c.symptoms.length, 0);
-    lines.push(
-      `${label("Root Causes")}: ${r.clusters.length} root cause(s) → ${totalSymptoms} symptom(s)`,
-    );
-    r.clusters.slice(0, 3).forEach((c, i) => {
-      const rc = `${c.rootCause.severity.toUpperCase()} ${c.rootCause.type}${c.rootCause.id ? ` [${c.rootCause.id}]` : ""}`;
-      const shared = c.sharedFiles.slice(0, 3).join(", ");
-      lines.push(`    ${i + 1}. ${chalk.red(rc)}: ${c.rootCause.description}`);
-      lines.push(
-        `       → ${c.symptoms.length} symptom(s) · shared: ${chalk.dim(shared)}`,
-      );
-      const mem = relevantEntriesForFiles(r.repo, c.sharedFiles);
-      for (const m of mem.slice(0, 3)) {
-        const mc = memTypeColor(m.type);
-        lines.push(
-          `       ${chalk.dim("↳ recall:")} ${mc(m.type)} — ${m.summary}`,
-        );
-      }
-    });
-  }
-
+function duplicationLine(r: ScanResult): string {
   const dup = r.duplication;
-  if (dup.status === "ok") {
-    if (dup.cloneCount > 0) {
-      const top = dup.clones[0];
-      const files = top?.files.map((f) => rel(r.repo, f)).join(", ") ?? "";
-      lines.push(
-        `${label("Duplication")}: ${chalk.red(`${dup.cloneCount} clones`)} — ${files}`,
-      );
-    } else {
-      lines.push(`${label("Duplication")}: ${chalk.green("0 clones")} — clean`);
-    }
-  } else {
-    lines.push(
-      `${label("Duplication")}: ${chalk.yellow(skippedLine(dup.status, dup.note))}`,
-    );
+  if (dup.status !== "ok") {
+    return `${label("Duplication")}: ${chalk.yellow(skippedLine(dup.status, dup.note))}`;
   }
+  if (dup.cloneCount > 0) {
+    const top = dup.clones[0];
+    const files = top?.files.map((f) => rel(r.repo, f)).join(", ") ?? "";
+    return `${label("Duplication")}: ${chalk.red(`${dup.cloneCount} clones`)} — ${files}`;
+  }
+  return `${label("Duplication")}: ${chalk.green("0 clones")} — clean`;
+}
 
+function testsLine(r: ScanResult): string {
   const t = r.tests;
-  if (t.status === "ok") {
-    const cov = t.coverage != null ? `, ${t.coverage}% cov` : "";
-    const body =
-      t.failed > 0
-        ? chalk.red(`${t.failed} failed`) + ` / ${t.total}`
-        : chalk.green(`${t.passed}/${t.total} passed`);
-    lines.push(
-      `${label("Tests")}: ${body} — ${t.durationMs}ms${cov}`,
-    );
-  } else {
-    lines.push(
-      `${label("Tests")}: ${chalk.yellow(skippedLine(t.status, t.note))}`,
-    );
+  if (t.status !== "ok") {
+    return `${label("Tests")}: ${chalk.yellow(skippedLine(t.status, t.note))}`;
   }
+  const cov = t.coverage != null ? `, ${t.coverage}% cov` : "";
+  const body =
+    t.failed > 0
+      ? chalk.red(`${t.failed} failed`) + ` / ${t.total}`
+      : chalk.green(`${t.passed}/${t.total} passed`);
+  return `${label("Tests")}: ${body} — ${t.durationMs}ms${cov}`;
+}
 
+function performanceLine(r: ScanResult): string {
   const p = r.perf;
-  if (p.status === "ok") {
-    const kb = p.bundleSizeBytes != null ? `${(p.bundleSizeBytes / 1024).toFixed(1)} KB` : "—";
-    const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
-    const output =
-      p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes
-        ? ` · output ${(p.buildOutputSizeBytes / 1024).toFixed(1)} KB`
-        : "";
-    lines.push(
-      `${label("Performance")}: ${chalk.green(`build ${p.buildTimeMs}ms`)} — ${sizeLabel} ${kb}${output}`,
-    );
-  } else {
-    lines.push(
-      `${label("Performance")}: ${chalk.yellow(skippedLine(p.status, p.note))}`,
-    );
+  if (p.status !== "ok") {
+    return `${label("Performance")}: ${chalk.yellow(skippedLine(p.status, p.note))}`;
   }
+  const kb = p.bundleSizeBytes != null ? `${(p.bundleSizeBytes / 1024).toFixed(1)} KB` : "—";
+  const sizeLabel = p.bundleKind === "build-output" ? "output" : "bundle";
+  const output =
+    p.bundleKind === "js-css" && p.buildOutputSizeBytes != null && p.buildOutputSizeBytes !== p.bundleSizeBytes
+      ? ` · output ${(p.buildOutputSizeBytes / 1024).toFixed(1)} KB`
+      : "";
+  return `${label("Performance")}: ${chalk.green(`build ${p.buildTimeMs}ms`)} — ${sizeLabel} ${kb}${output}`;
+}
 
+function accessibilityLine(r: ScanResult): string {
   const a = r.accessibility;
-  if (a.status === "ok") {
-    const sev =
-      a.issues.length > 0 &&
-      a.issues.some((i) => i.severity === "high" || i.severity === "critical");
-    const body =
-      a.issues.length > 0
-        ? sev
-          ? chalk.red(`${a.issues.length} issues`)
-          : chalk.yellow(`${a.issues.length} issues`)
-        : chalk.green("clean");
-    const eng = a.engine ? ` · ${a.engine}` : "";
-    lines.push(`${label("Accessibility")}: ${body}${eng}`);
-  } else {
-    lines.push(
-      `${label("Accessibility")}: ${chalk.yellow(skippedLine(a.status, a.note))}`,
-    );
+  if (a.status !== "ok") {
+    return `${label("Accessibility")}: ${chalk.yellow(skippedLine(a.status, a.note))}`;
   }
+  const sev =
+    a.issues.length > 0 &&
+    a.issues.some((i) => i.severity === "high" || i.severity === "critical");
+  const body =
+    a.issues.length > 0
+      ? sev
+        ? chalk.red(`${a.issues.length} issues`)
+        : chalk.yellow(`${a.issues.length} issues`)
+      : chalk.green("clean");
+  const eng = a.engine ? ` · ${a.engine}` : "";
+  return `${label("Accessibility")}: ${body}${eng}`;
+}
 
+function reliabilityLine(r: ScanResult): string {
   const reliab = r.reliability;
-  if (reliab.status === "ok") {
-    const flaky =
-      reliab.flakyTests.length > 0
-        ? chalk.red(`${reliab.flakyTests.length} flaky`)
-        : chalk.green("0 flaky");
-    const smells =
-      reliab.raceSmells.length > 0
-        ? chalk.yellow(`${reliab.raceSmells.length} race smell(s)`)
-        : chalk.green("0 race smells");
-    const runs = reliab.runs > 0 ? ` · ${reliab.runs} runs` : "";
-    lines.push(`${label("Reliability")}: ${flaky} · ${smells}${runs}`);
-  } else {
-    lines.push(
-      `${label("Reliability")}: ${chalk.yellow(skippedLine(reliab.status, reliab.note))}`,
-    );
+  if (reliab.status !== "ok") {
+    return `${label("Reliability")}: ${chalk.yellow(skippedLine(reliab.status, reliab.note))}`;
   }
+  const flaky =
+    reliab.flakyTests.length > 0
+      ? chalk.red(`${reliab.flakyTests.length} flaky`)
+      : chalk.green("0 flaky");
+  const smells =
+    reliab.raceSmells.length > 0
+      ? chalk.yellow(`${reliab.raceSmells.length} race smell(s)`)
+      : chalk.green("0 race smells");
+  const runs = reliab.runs > 0 ? ` · ${reliab.runs} runs` : "";
+  return `${label("Reliability")}: ${flaky} · ${smells}${runs}`;
+}
 
+function devexLine(r: ScanResult): string {
   const dx = r.devex;
-  if (dx.status === "ok") {
-    const unused =
-      dx.unusedExports.length > 0
-        ? chalk.yellow(`${dx.unusedExports.length} unused export(s)`)
-        : chalk.green("0 unused exports");
-    const dups =
-      dx.duplicateFunctions.length > 0
-        ? chalk.yellow(`${dx.duplicateFunctions.length} dup function(s)`)
-        : chalk.green("0 dup functions");
-    lines.push(`${label("Devex")}: ${unused} · ${dups}`);
-  } else {
-    lines.push(
-      `${label("Devex")}: ${chalk.yellow(skippedLine(dx.status, dx.note))}`,
-    );
+  if (dx.status !== "ok") {
+    return `${label("Devex")}: ${chalk.yellow(skippedLine(dx.status, dx.note))}`;
   }
+  const unused =
+    dx.unusedExports.length > 0
+      ? chalk.yellow(`${dx.unusedExports.length} unused export(s)`)
+      : chalk.green("0 unused exports");
+  const dups =
+    dx.duplicateFunctions.length > 0
+      ? chalk.yellow(`${dx.duplicateFunctions.length} dup function(s)`)
+      : chalk.green("0 dup functions");
+  return `${label("Devex")}: ${unused} · ${dups}`;
+}
 
-  if (r.audit) {
-    const audit = r.audit;
-    const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
-    lines.push("");
-    if (!audit.score.scored || audit.score.overall === null) {
-      lines.push(`${label("Structural audit")}: ${chalk.dim("not scored — no auditable source files")}`);
-    } else {
-      const paint = audit.score.overall >= 80 ? chalk.green : audit.score.overall >= 70 ? chalk.yellow : chalk.red;
-      const cap = audit.score.cap ? chalk.yellow(` · capped at ${audit.score.cap.value}: ${audit.score.cap.reason}`) : "";
-      lines.push(
-        `${label("Structural audit")}: ${paint.bold(`${audit.score.overall}/100 (${auditGrade(audit.score.overall)})`)} · confidence ${audit.score.confidence} ${audit.score.band} · ${active.length} active finding(s)${cap}`,
-      );
-    }
+function auditLines(r: ScanResult): string[] {
+  const audit = r.audit;
+  if (!audit) return [];
+  const lines: string[] = [""];
+  const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
+  if (!audit.score.scored || audit.score.overall === null) {
+    lines.push(`${label("Structural audit")}: ${chalk.dim("not scored — no auditable source files")}`);
+  } else {
+    const paint = audit.score.overall >= 80 ? chalk.green : audit.score.overall >= 70 ? chalk.yellow : chalk.red;
+    const cap = audit.score.cap ? chalk.yellow(` · capped at ${audit.score.cap.value}: ${audit.score.cap.reason}`) : "";
     lines.push(
-      `${label("Audit coverage")}: ${audit.coverage.indexed}/${audit.coverage.sourceFiles} files · ${audit.coverage.languages.length} language group(s) · ${audit.coverage.wholeRepository ? "whole repository" : "partial"}`,
+      `${label("Structural audit")}: ${paint.bold(`${audit.score.overall}/100 (${auditGrade(audit.score.overall)})`)} · confidence ${audit.score.confidence} ${audit.score.band} · ${active.length} active finding(s)${cap}`,
     );
   }
-  if (r.checks && r.checks.length > 0) {
-    const passed = r.checks.filter((check) => check.status === "passed").length;
-    const failed = r.checks.filter((check) => check.status === "failed" || check.status === "error").length;
-    const attention = r.checks.filter((check) => check.status === "attention").length;
-    const skipped = r.checks.filter((check) => check.status === "skipped" || check.status === "not-run").length;
-    lines.push("");
-    lines.push(
-      `${label("Checks")}: ${chalk.green(`${passed} passed`)} · ${chalk.red(`${failed} failed`)} · ${chalk.yellow(`${attention} attention`)} · ${chalk.dim(`${skipped} skipped/not-run`)}`,
-    );
-    lines.push(renderCheckMatrix(r));
-  }
-  if (r.gate) {
-    lines.push("");
-    lines.push(
-      `${label("CI gate")}: ${r.gate.passed ? chalk.green("PASSED") : chalk.red("FAILED")}` +
-        (r.gate.failOn ? chalk.dim(` · fail-on ${r.gate.failOn}`) : "") +
-        (r.gate.minScore !== undefined ? chalk.dim(` · min-score ${r.gate.minScore}`) : ""),
-    );
-    for (const reason of r.gate.reasons.slice(0, 4)) lines.push(`  ${chalk.red("•")} ${reason}`);
-    if (r.gate.reasons.length > 4) lines.push(chalk.dim(`  … ${r.gate.reasons.length - 4} more`));
-  }
+  lines.push(
+    `${label("Audit coverage")}: ${audit.coverage.indexed}/${audit.coverage.sourceFiles} files · ${audit.coverage.languages.length} language group(s) · ${audit.coverage.wholeRepository ? "whole repository" : "partial"}`,
+  );
+  return lines;
+}
+
+function countChecks(checks: ScanCheck[], ...statuses: ScanCheckStatus[]): number {
+  return checks.filter((check) => statuses.includes(check.status)).length;
+}
+
+function checksLines(r: ScanResult): string[] {
+  if (!r.checks || r.checks.length === 0) return [];
+  const passed = countChecks(r.checks, "passed");
+  const failed = countChecks(r.checks, "failed", "error");
+  const attention = countChecks(r.checks, "attention");
+  const skipped = countChecks(r.checks, "skipped", "not-run");
+  return [
+    "",
+    `${label("Checks")}: ${chalk.green(`${passed} passed`)} · ${chalk.red(`${failed} failed`)} · ${chalk.yellow(`${attention} attention`)} · ${chalk.dim(`${skipped} skipped/not-run`)}`,
+    renderCheckMatrix(r),
+  ];
+}
+
+function gateLines(r: ScanResult): string[] {
+  const gate = r.gate;
+  if (!gate) return [];
+  const lines = [
+    "",
+    `${label("CI gate")}: ${gate.passed ? chalk.green("PASSED") : chalk.red("FAILED")}` +
+      (gate.failOn ? chalk.dim(` · fail-on ${gate.failOn}`) : "") +
+      (gate.minScore !== undefined ? chalk.dim(` · min-score ${gate.minScore}`) : ""),
+  ];
+  for (const reason of gate.reasons.slice(0, 4)) lines.push(`  ${chalk.red("•")} ${reason}`);
+  if (gate.reasons.length > 4) lines.push(chalk.dim(`  … ${gate.reasons.length - 4} more`));
+  return lines;
+}
+
+export function renderBox(r: ScanResult): string {
+  const lines: string[] = [scoreSummaryLine(r), "", dependencyGraphLine(r), securityLine(r)];
+  const dismissed = dismissedLine(r);
+  if (dismissed) lines.push(dismissed);
+  const ledger = ledgerLine(r);
+  if (ledger) lines.push(ledger);
+  lines.push(...rootCauseLines(r));
+  lines.push(
+    duplicationLine(r),
+    testsLine(r),
+    performanceLine(r),
+    accessibilityLine(r),
+    reliabilityLine(r),
+    devexLine(r),
+  );
+  lines.push(...auditLines(r), ...checksLines(r), ...gateLines(r));
 
   const content =
     lines.join("\n") +
     "\n\n  " +
     chalk.bold('Next: pitstop ask "what should I do next"');
 
-  return boxen(content, {
+  return redactText(boxen(content, {
     title: " PITSTOP — Repository Scan Complete ",
     titleAlignment: "center",
     borderStyle: "double",
     padding: 1,
     borderColor: "cyan",
-  });
+  }));
 }
 
 export interface RunScanOptions {
@@ -398,7 +382,7 @@ export interface PersistScanOptions {
 const SCAN_HISTORY_RETAIN = 20;
 
 export function persistScan(repo: string, result: ScanResult, options: PersistScanOptions = {}): { file: string } {
-  const sealed = seal(result, `pitstop scan result for ${repo}`);
+  const sealed = sealRedacted(result, `pitstop scan result for ${repo}`);
 
   const outDir = path.join(repo, ".pitstop");
   fs.mkdirSync(outDir, { recursive: true });
@@ -580,88 +564,101 @@ export interface ScanGateOptions {
  * always a gate failure once a gate is requested, because silently passing a
  * green score over a crashed test run is exactly the failure mode to avoid.
  */
+function gateFailOnReasons(result: ScanResult, failOn: ScanGateFailOn): string[] {
+  const reasons: string[] = [];
+  const active = (result.audit?.findings ?? []).filter(
+    (finding) =>
+      finding.lifecycle !== "suppressed" &&
+      finding.lifecycle !== "resolved" &&
+      // Potential and unproven findings stay visible but do not fail CI; a
+      // gate that fails on a guess teaches teams to disable it.
+      finding.confirmation !== "potential" &&
+      finding.confirmation !== "unproven",
+  );
+  if (!result.audit) {
+    reasons.push(`--fail-on ${failOn}: audit evidence is unavailable`);
+    return reasons;
+  }
+  if (result.audit.score?.scored !== true || (result.audit.coverage?.sourceFiles ?? 0) === 0) {
+    // An empty or unauditable tree has no findings to evaluate. Passing here
+    // would let a CI gate claim success on a repository it never scored.
+    reasons.push(
+      `--fail-on ${failOn}: no auditable source files, so the gate cannot be evaluated`,
+    );
+    return reasons;
+  }
+  const newOnly = failOn === "new";
+  const hits = newOnly
+    ? active.filter((finding) => finding.lifecycle === "new")
+    : active.filter(
+        (finding) =>
+          SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[failOn as FindingSeverity],
+      );
+  if (hits.length > 0) {
+    const first = hits[0];
+    reasons.push(
+      newOnly
+        ? `${hits.length} new confirmed audit finding(s): ` +
+            `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`
+        : `${hits.length} confirmed active audit finding(s) at or above ${failOn}: ` +
+            `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`,
+    );
+  }
+  return reasons;
+}
+
+function gateMinScoreReasons(result: ScanResult, minScore: number): string[] {
+  const reasons: string[] = [];
+  const overall = result.audit?.score?.overall;
+  if (
+    !result.audit ||
+    (result.audit.coverage?.sourceFiles ?? 0) === 0 ||
+    result.audit.score?.scored !== true ||
+    typeof overall !== "number"
+  ) {
+    reasons.push(`--min-score ${minScore}: no auditable source files, so the score cannot be enforced`);
+  } else if (overall < minScore) {
+    reasons.push(`--min-score ${minScore}: structural audit score is ${overall}`);
+  }
+  return reasons;
+}
+
+function gateCheckMatrixReasons(result: ScanResult): string[] {
+  const reasons: string[] = [];
+  // A gate must fail closed. Programmatic callers and older baselines may not
+  // carry a check matrix; reconstruct it rather than treating it as empty.
+  let checks = result.checks;
+  if (!checks) {
+    try {
+      checks = buildScanChecks(result);
+    } catch (error) {
+      // A reused or older artifact may not carry the fields the current
+      // matrix needs. That is a gate failure, not an exit-4 crash.
+      reasons.push(
+        "check matrix unavailable: " +
+          ((error as Error).message || "the persisted scan does not contain enough data") +
+          "; re-run `pitstop scan` without --reuse",
+      );
+      checks = [];
+    }
+  }
+  const failed = checks.filter((check) => check.status === "failed" || check.status === "error");
+  if (failed.length > 0) {
+    reasons.push(
+      `${failed.length} failed or errored check(s): ` +
+        failed.slice(0, 5).map((check) => check.label.toLowerCase()).join(", ") +
+        (failed.length > 5 ? ", ..." : ""),
+    );
+  }
+  return reasons;
+}
+
 export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): ScanGate {
   const reasons: string[] = [];
-  if (options.failOn) {
-    const active = (result.audit?.findings ?? []).filter(
-      (finding) =>
-        finding.lifecycle !== "suppressed" &&
-        finding.lifecycle !== "resolved" &&
-        // Potential and unproven findings stay visible but do not fail CI; a
-        // gate that fails on a guess teaches teams to disable it.
-        finding.confirmation !== "potential" &&
-        finding.confirmation !== "unproven",
-    );
-    if (!result.audit) {
-      reasons.push(`--fail-on ${options.failOn}: audit evidence is unavailable`);
-    } else if (result.audit.score?.scored !== true || (result.audit.coverage?.sourceFiles ?? 0) === 0) {
-      // An empty or unauditable tree has no findings to evaluate. Passing here
-      // would let a CI gate claim success on a repository it never scored.
-      reasons.push(
-        `--fail-on ${options.failOn}: no auditable source files, so the gate cannot be evaluated`,
-      );
-    } else {
-      const newOnly = options.failOn === "new";
-      const hits = newOnly
-        ? active.filter((finding) => finding.lifecycle === "new")
-        : active.filter(
-            (finding) =>
-              options.failOn !== undefined &&
-              SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[options.failOn as FindingSeverity],
-          );
-      if (hits.length > 0) {
-        const first = hits[0];
-        reasons.push(
-          newOnly
-            ? `${hits.length} new confirmed audit finding(s): ` +
-                `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`
-            : `${hits.length} confirmed active audit finding(s) at or above ${options.failOn}: ` +
-                `${first.severity} ${first.rule} (${first.location.file}${first.location.line ? ":" + first.location.line : ""})`,
-        );
-      }
-    }
-  }
-
-  if (options.minScore !== undefined) {
-    const overall = result.audit?.score?.overall;
-    if (
-      !result.audit ||
-      (result.audit.coverage?.sourceFiles ?? 0) === 0 ||
-      result.audit.score?.scored !== true ||
-      typeof overall !== "number"
-    ) {
-      reasons.push(`--min-score ${options.minScore}: no auditable source files, so the score cannot be enforced`);
-    } else if (overall < options.minScore) {
-      reasons.push(`--min-score ${options.minScore}: structural audit score is ${overall}`);
-    }
-  }
-
+  if (options.failOn) reasons.push(...gateFailOnReasons(result, options.failOn));
+  if (options.minScore !== undefined) reasons.push(...gateMinScoreReasons(result, options.minScore));
   if (options.failOn !== undefined || options.minScore !== undefined) {
-    // A gate must fail closed. Programmatic callers and older baselines may not
-    // carry a check matrix; reconstruct it rather than treating it as empty.
-    let checks = result.checks;
-    if (!checks) {
-      try {
-        checks = buildScanChecks(result);
-      } catch (error) {
-        // A reused or older artifact may not carry the fields the current
-        // matrix needs. That is a gate failure, not an exit-4 crash.
-        reasons.push(
-          "check matrix unavailable: " +
-            ((error as Error).message || "the persisted scan does not contain enough data") +
-            "; re-run `pitstop scan` without --reuse",
-        );
-        checks = [];
-      }
-    }
-    const failed = checks.filter((check) => check.status === "failed" || check.status === "error");
-    if (failed.length > 0) {
-      reasons.push(
-        `${failed.length} failed or errored check(s): ` +
-          failed.slice(0, 5).map((check) => check.label.toLowerCase()).join(", ") +
-          (failed.length > 5 ? ", ..." : ""),
-      );
-    }
+    reasons.push(...gateCheckMatrixReasons(result));
   }
 
   return {
@@ -673,149 +670,198 @@ export function evaluateScanGate(result: ScanResult, options: ScanGateOptions): 
   };
 }
 
+function dependencyGraphCheck(result: ScanResult): ScanCheck {
+  const dg = result.dependencyGraph;
+  const ok = dg.status === "ok";
+  return {
+    id: "dependency-graph",
+    label: "Dependency graph",
+    status: !ok ? baseCheckStatus(dg.status) : dg.circular.length > 0 ? "failed" : "passed",
+    summary: ok ? (dg.circular.length > 0 ? dg.circular.length + " circular import(s)" : "0 circular imports") : dg.note ?? dg.status,
+    detail: dg.note,
+  };
+}
+
+function securityCheck(result: ScanResult): ScanCheck {
+  const sec = result.security;
+  const ok = sec.status === "ok";
+  return {
+    id: "security",
+    label: "Security",
+    status: ok ? findingCheckStatus(sec.issues) : baseCheckStatus(sec.status),
+    summary: ok ? sec.issues.length + " issue(s) found" : sec.note ?? sec.status,
+    detail: sec.note,
+  };
+}
+
+function duplicationCheck(result: ScanResult): ScanCheck {
+  const dup = result.duplication;
+  const ok = dup.status === "ok";
+  return {
+    id: "duplication",
+    label: "Duplication",
+    status: ok ? (dup.cloneCount > 0 ? "attention" : "passed") : baseCheckStatus(dup.status),
+    summary: ok ? dup.cloneCount + " clone(s)" : dup.note ?? dup.status,
+    detail: dup.note,
+  };
+}
+
+function testsCheck(result: ScanResult): ScanCheck {
+  const tests = result.tests;
+  let status: ScanCheckStatus;
+  if (tests.status !== "ok") status = baseCheckStatus(tests.status);
+  else if (tests.failed > 0) status = "failed";
+  else if (tests.total === 0) status = "attention";
+  else status = "passed";
+  let summary: string;
+  if (tests.status !== "ok") summary = tests.note ?? tests.status;
+  else if (tests.total === 0) summary = "no tests discovered";
+  else summary = tests.passed + "/" + tests.total + " passed";
+  return {
+    id: "tests",
+    label: "Tests",
+    status,
+    summary,
+    detail: tests.note,
+    durationMs: tests.durationMs,
+  };
+}
+
+function performanceCheck(result: ScanResult): ScanCheck {
+  const perf = result.perf;
+  return {
+    id: "performance",
+    label: "Performance",
+    status: baseCheckStatus(perf.status),
+    summary: perf.status === "ok" ? "build " + (perf.buildTimeMs ?? 0) + "ms" : perf.note ?? perf.status,
+    detail: perf.note,
+  };
+}
+
+function accessibilityCheck(result: ScanResult): ScanCheck {
+  const a = result.accessibility;
+  const ok = a.status === "ok";
+  return {
+    id: "accessibility",
+    label: "Accessibility",
+    status: ok ? findingCheckStatus(a.issues) : baseCheckStatus(a.status),
+    summary: ok ? a.issues.length + " issue(s)" : a.note ?? a.status,
+    detail: a.note,
+  };
+}
+
+function reliabilityUnproven(result: ScanResult): boolean {
+  const runnableTests = result.tests.status === "ok" && result.tests.total > 0;
+  return (
+    result.reliability.status === "ok" &&
+    result.reliability.flakyTests.length === 0 &&
+    !runnableTests
+  );
+}
+
+function reliabilitySummary(result: ScanResult, unproven: boolean): string {
+  const rel = result.reliability;
+  if (rel.status !== "ok") return rel.note ?? rel.status;
+  if (!unproven) {
+    return rel.flakyTests.length + " flaky, " + rel.raceSmells.length + " race smell(s)";
+  }
+  return result.tests.status === "ok"
+    ? "no runnable test suite; flakiness not established"
+    : result.tests.note ?? "tests not run; flakiness not established";
+}
+
+function reliabilityCheck(result: ScanResult): ScanCheck {
+  const rel = result.reliability;
+  const unproven = reliabilityUnproven(result);
+  let status: ScanCheckStatus;
+  if (rel.status !== "ok") status = baseCheckStatus(rel.status);
+  else if (rel.flakyTests.length > 0) status = "failed";
+  else if (rel.raceSmells.length > 0) status = "attention";
+  else if (unproven) status = "skipped";
+  else status = "passed";
+  return {
+    id: "reliability",
+    label: "Reliability",
+    status,
+    summary: reliabilitySummary(result, unproven),
+    detail: rel.note,
+  };
+}
+
+function devexCheck(result: ScanResult): ScanCheck {
+  const dx = result.devex;
+  const ok = dx.status === "ok";
+  const hasIssues = dx.unusedExports.length > 0 || dx.duplicateFunctions.length > 0;
+  return {
+    id: "devex",
+    label: "Developer experience",
+    status: !ok ? baseCheckStatus(dx.status) : hasIssues ? "attention" : "passed",
+    summary: ok
+      ? dx.unusedExports.length + " unused export(s), " + dx.duplicateFunctions.length + " duplicate function(s)"
+      : dx.note ?? dx.status,
+    detail: dx.note,
+  };
+}
+
+function languageCheck(result: ScanResult): ScanCheck {
+  const lang = result.languageAnalysis;
+  const languageFiles = lang?.support.reduce((total, support) => total + support.files, 0) ?? 0;
+  let status: ScanCheckStatus;
+  if (!lang || languageFiles === 0) status = "skipped";
+  else if (lang.files.some((file) => file.status === "failed")) status = "attention";
+  else if (lang.files.some((file) => file.status === "parsed" || file.status === "heuristic")) status = "passed";
+  else status = "skipped";
+  let summary: string;
+  if (!lang) summary = "not run";
+  else if (languageFiles === 0) summary = "no source files detected";
+  else summary = languageFiles + " file(s), " + lang.support.length + " language(s) detected";
+  return {
+    id: "language",
+    label: "Language analysis",
+    status,
+    summary,
+    detail: lang && languageFiles > 0 ? "Lexical or structural coverage only; see the audit for language-level detail." : undefined,
+  };
+}
+
+function ledgerCheck(result: ScanResult): ScanCheck {
+  const lg = result.ledger;
+  if (!lg) {
+    return { id: "ledger", label: "Payment ledger", status: "not-run", summary: "not requested (--ledger)" };
+  }
+  const proven = lg.evidence.filter((entry) => entry.doubleCharged).length;
+  const status: ScanCheckStatus =
+    lg.status === "ok" ? (proven > 0 ? "failed" : "passed") : lg.status === "skipped" ? "skipped" : "error";
+  return {
+    id: "ledger",
+    label: "Payment ledger",
+    status,
+    summary: lg.status === "ok" ? proven + " proven double-charge(s)" : lg.status,
+    detail: lg.note,
+  };
+}
+
 export function buildScanChecks(
   result: ScanResult,
   errors: { audit?: string; verification?: string } = {},
 ): ScanCheck[] {
-  const checks: ScanCheck[] = [];
-  const dg = result.dependencyGraph;
-  checks.push({
-    id: "dependency-graph",
-    label: "Dependency graph",
-    status: dg.status !== "ok" ? baseCheckStatus(dg.status) : dg.circular.length > 0 ? "failed" : "passed",
-    summary: dg.status === "ok" ? (dg.circular.length > 0 ? dg.circular.length + " circular import(s)" : "0 circular imports") : dg.note ?? dg.status,
-    detail: dg.note,
-  });
-  checks.push({
-    id: "security",
-    label: "Security",
-    status: result.security.status === "ok" ? findingCheckStatus(result.security.issues) : baseCheckStatus(result.security.status),
-    summary:
-      result.security.status === "ok"
-        ? result.security.issues.length + " issue(s) found"
-        : result.security.note ?? result.security.status,
-    detail: result.security.note,
-  });
-  checks.push({
-    id: "duplication",
-    label: "Duplication",
-    status: result.duplication.status === "ok" ? (result.duplication.cloneCount > 0 ? "attention" : "passed") : baseCheckStatus(result.duplication.status),
-    summary: result.duplication.status === "ok" ? result.duplication.cloneCount + " clone(s)" : result.duplication.note ?? result.duplication.status,
-    detail: result.duplication.note,
-  });
-  checks.push({
-    id: "tests",
-    label: "Tests",
-    status:
-      result.tests.status !== "ok"
-        ? baseCheckStatus(result.tests.status)
-        : result.tests.failed > 0
-          ? "failed"
-          : result.tests.total === 0
-            ? "attention"
-            : "passed",
-    summary:
-      result.tests.status === "ok"
-        ? result.tests.total === 0
-          ? "no tests discovered"
-          : result.tests.passed + "/" + result.tests.total + " passed"
-        : result.tests.note ?? result.tests.status,
-    detail: result.tests.note,
-    durationMs: result.tests.durationMs,
-  });
-  checks.push({
-    id: "performance",
-    label: "Performance",
-    status: baseCheckStatus(result.perf.status),
-    summary: result.perf.status === "ok" ? "build " + (result.perf.buildTimeMs ?? 0) + "ms" : result.perf.note ?? result.perf.status,
-    detail: result.perf.note,
-  });
-  checks.push({
-    id: "accessibility",
-    label: "Accessibility",
-    status: result.accessibility.status === "ok" ? findingCheckStatus(result.accessibility.issues) : baseCheckStatus(result.accessibility.status),
-    summary: result.accessibility.status === "ok" ? result.accessibility.issues.length + " issue(s)" : result.accessibility.note ?? result.accessibility.status,
-    detail: result.accessibility.note,
-  });
-  const runnableTests = result.tests.status === "ok" && result.tests.total > 0;
-  const reliabilityUnproven =
-    result.reliability.status === "ok" &&
-    result.reliability.flakyTests.length === 0 &&
-    !runnableTests;
-  checks.push({
-    id: "reliability",
-    label: "Reliability",
-    status:
-      result.reliability.status !== "ok"
-        ? baseCheckStatus(result.reliability.status)
-        : result.reliability.flakyTests.length > 0
-          ? "failed"
-          : result.reliability.raceSmells.length > 0
-            ? "attention"
-            : reliabilityUnproven
-              ? "skipped"
-              : "passed",
-    summary:
-      result.reliability.status === "ok"
-        ? reliabilityUnproven
-          ? result.tests.status === "ok"
-            ? "no runnable test suite; flakiness not established"
-            : result.tests.note ?? "tests not run; flakiness not established"
-          : result.reliability.flakyTests.length + " flaky, " + result.reliability.raceSmells.length + " race smell(s)"
-        : result.reliability.note ?? result.reliability.status,
-    detail: result.reliability.note,
-  });
-  checks.push({
-    id: "devex",
-    label: "Developer experience",
-    status:
-      result.devex.status !== "ok"
-        ? baseCheckStatus(result.devex.status)
-        : result.devex.unusedExports.length > 0 || result.devex.duplicateFunctions.length > 0
-          ? "attention"
-          : "passed",
-    summary:
-      result.devex.status === "ok"
-        ? result.devex.unusedExports.length + " unused export(s), " + result.devex.duplicateFunctions.length + " duplicate function(s)"
-        : result.devex.note ?? result.devex.status,
-    detail: result.devex.note,
-  });
-  const lang = result.languageAnalysis;
-  const languageFiles = lang?.support.reduce((total, support) => total + support.files, 0) ?? 0;
-  checks.push({
-    id: "language",
-    label: "Language analysis",
-    status: !lang || languageFiles === 0
-      ? "skipped"
-      : lang.files.some((file) => file.status === "failed")
-        ? "attention"
-        : lang.files.some((file) => file.status === "parsed" || file.status === "heuristic")
-          ? "passed"
-          : "skipped",
-    summary: !lang
-      ? "not run"
-      : languageFiles === 0
-        ? "no source files detected"
-        : languageFiles + " file(s), " + lang.support.length + " language(s) detected",
-    detail: lang && languageFiles > 0 ? "Lexical or structural coverage only; see the audit for language-level detail." : undefined,
-  });
+  const checks: ScanCheck[] = [
+    dependencyGraphCheck(result),
+    securityCheck(result),
+    duplicationCheck(result),
+    testsCheck(result),
+    performanceCheck(result),
+    accessibilityCheck(result),
+    reliabilityCheck(result),
+    devexCheck(result),
+    languageCheck(result),
+  ];
   if (result.audit) checks.push(auditCheck(result.audit));
   else if (errors.audit) {
     checks.push({ id: "audit", label: "Structural audit", status: "error", summary: "audit failed", detail: errors.audit });
   }
   checks.push(...verificationChecks(result.verification, errors.verification));
-  if (result.ledger) {
-    const proven = result.ledger.evidence.filter((entry) => entry.doubleCharged).length;
-    checks.push({
-      id: "ledger",
-      label: "Payment ledger",
-      status: result.ledger.status === "ok" ? (proven > 0 ? "failed" : "passed") : result.ledger.status === "skipped" ? "skipped" : "error",
-      summary: result.ledger.status === "ok" ? proven + " proven double-charge(s)" : result.ledger.status,
-      detail: result.ledger.note,
-    });
-  } else {
-    checks.push({ id: "ledger", label: "Payment ledger", status: "not-run", summary: "not requested (--ledger)" });
-  }
+  checks.push(ledgerCheck(result));
   return checks;
 }
 
@@ -835,14 +881,14 @@ export function renderCheckMatrix(result: ScanResult): string {
     const summary = check.summary.length > 100 ? check.summary.slice(0, 97) + "..." : check.summary;
     lines.push("  " + paint(icon) + " " + check.label + ": " + paint(check.status) + " — " + summary);
   }
-  return lines.join("\n");
+  return redactText(lines.join("\n"));
 }
 
 function mdCell(value: string): string {
   return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
 
-export function renderScanMarkdown(result: ScanResult): string {
+function markdownHeaderLines(result: ScanResult): string[] {
   const lines: string[] = [];
   const legacy = computeScore(result);
   const noSource = result.audit?.coverage.sourceFiles === 0;
@@ -851,127 +897,173 @@ export function renderScanMarkdown(result: ScanResult): string {
   const checkContext = result.checks?.length
     ? "; " + passedChecks + "/" + result.checks.length + " checks passed, " + skippedChecks + " skipped/not run"
     : "";
-  lines.push("# Pitstop scan report", "");
   lines.push("- Repository: `" + mdCell(result.repo) + "`");
   lines.push("- Generated: " + result.timestamp);
   if (noSource) {
     lines.push("- Scan result: **not scored** — no auditable source files" + checkContext);
+    return lines;
+  }
+  const failedVerification =
+    result.verification?.layers
+      .filter(
+        (layer) =>
+          (layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build") &&
+          layer.status === "FAIL",
+      )
+      .map((layer) => layer.kind) ?? [];
+  const verificationNote =
+    failedVerification.length > 0 ? "; verification failed: " + failedVerification.join(", ") : "";
+  const capNote = legacy.cap
+    ? "; capped at " + legacy.cap.value + ": " + legacy.cap.reasons.join(", ")
+    : "";
+  lines.push(
+    "- OpenPitStop Score: **" +
+      legacy.score +
+      "/100 (" +
+      legacy.grade +
+      ")**" +
+      capNote +
+      verificationNote +
+      checkContext,
+  );
+  return lines;
+}
+
+function markdownAuditSummaryLines(result: ScanResult): string[] {
+  const audit = result.audit;
+  if (!audit) return [];
+  const lines: string[] = [];
+  const noSource = audit.coverage.sourceFiles === 0;
+  if (noSource || !audit.score.scored || audit.score.overall === null) {
+    lines.push("- Structural audit score: **not scored** — no auditable source files");
   } else {
-    const failedVerification =
-      result.verification?.layers
-        .filter(
-          (layer) =>
-            (layer.kind === "typecheck" || layer.kind === "lint" || layer.kind === "build") &&
-            layer.status === "FAIL",
-        )
-        .map((layer) => layer.kind) ?? [];
-    const verificationNote =
-      failedVerification.length > 0 ? "; verification failed: " + failedVerification.join(", ") : "";
-    const capNote = legacy.cap
-      ? "; capped at " + legacy.cap.value + ": " + legacy.cap.reasons.join(", ")
-      : "";
     lines.push(
-      "- OpenPitStop Score: **" +
-        legacy.score +
-        "/100 (" +
-        legacy.grade +
-        ")**" +
-        capNote +
-        verificationNote +
-        checkContext,
+      "- Structural audit score: **" +
+        audit.score.overall +
+        "/100** (" +
+        auditGrade(audit.score.overall) +
+        "), confidence " +
+        audit.score.confidence +
+        " " +
+        audit.score.band,
     );
   }
-  if (result.audit) {
-    const audit = result.audit;
-    if (noSource || !audit.score.scored || audit.score.overall === null) {
-      lines.push("- Structural audit score: **not scored** — no auditable source files");
-    } else {
-      lines.push(
-        "- Structural audit score: **" +
-          audit.score.overall +
-          "/100** (" +
-          auditGrade(audit.score.overall) +
-          "), confidence " +
-          audit.score.confidence +
-          " " +
-          audit.score.band,
-      );
-    }
-    lines.push("- Audit mode: " + audit.mode + "; evidence digest: `" + (audit.contentDigest ?? "not sealed") + "`");
+  lines.push("- Audit mode: " + audit.mode + "; evidence digest: `" + (audit.contentDigest ?? "not sealed") + "`");
+  return lines;
+}
+
+function checkNeedsAttention(check: ScanCheck): boolean {
+  return check.status !== "passed" && check.status !== "skipped" && check.status !== "not-run";
+}
+
+function markdownChecksLines(result: ScanResult): string[] {
+  const checks = result.checks;
+  if (!checks || checks.length === 0) return [];
+  const passed = countChecks(checks, "passed");
+  const failed = countChecks(checks, "failed", "error");
+  const attentionCount = countChecks(checks, "attention");
+  const skippedCount = countChecks(checks, "skipped", "not-run");
+  const lines = ["", "## Checks", "", "| Check | Status | Summary |", "| --- | --- | --- |"];
+  for (const check of checks) {
+    lines.push("| " + mdCell(check.label) + " | " + check.status + " | " + mdCell(check.summary) + " |");
   }
-  if (result.checks && result.checks.length > 0) {
-    const passed = result.checks.filter((check) => check.status === "passed").length;
-    const failed = result.checks.filter((check) => check.status === "failed" || check.status === "error").length;
-    const attentionCount = result.checks.filter((check) => check.status === "attention").length;
-    const skippedCount = result.checks.filter((check) => check.status === "skipped" || check.status === "not-run").length;
-    lines.push("", "## Checks", "", "| Check | Status | Summary |", "| --- | --- | --- |");
-    for (const check of result.checks) {
-      lines.push("| " + mdCell(check.label) + " | " + check.status + " | " + mdCell(check.summary) + " |");
-    }
+  lines.push(
+    "",
+    "**" + passed + " passed, " + failed + " failed or errored, " + attentionCount + " need attention, " + skippedCount + " skipped/not run, " + checks.length + " total.**",
+    "",
+  );
+  const attention = checks.filter(checkNeedsAttention);
+  lines.push("### Needs attention", "");
+  if (attention.length === 0) lines.push("None.");
+  for (const check of attention) {
+    lines.push("- **" + mdCell(check.label) + "** (" + check.status + "): " + mdCell(check.summary));
+    if (check.detail) lines.push("  - " + mdCell(check.detail));
+  }
+  lines.push("", "### Passed", "");
+  const passedChecks = checks.filter((check) => check.status === "passed");
+  if (passedChecks.length === 0) lines.push("None.");
+  for (const check of passedChecks) lines.push("- " + mdCell(check.label) + ": " + mdCell(check.summary));
+  return lines;
+}
+
+function markdownGateLines(result: ScanResult): string[] {
+  const gate = result.gate;
+  if (!gate) return [];
+  const lines = ["", "## CI gate", "", gate.passed ? "**PASSED**" : "**FAILED**"];
+  if (gate.failOn) lines.push("- Fail on: " + gate.failOn + (gate.failOn === "new" ? " findings only" : " or above"));
+  if (gate.minScore !== undefined) lines.push("- Minimum structural audit score: " + gate.minScore);
+  if (gate.reasons.length === 0) lines.push("- No gate violations.");
+  for (const reason of gate.reasons) lines.push("- " + mdCell(reason));
+  return lines;
+}
+
+function auditFindingRow(finding: AuditReport["findings"][number]): string {
+  const location = finding.location.file + (finding.location.line ? ":" + finding.location.line : "");
+  return (
+    "| " +
+    finding.severity +
+    " | `" +
+    mdCell(finding.rule) +
+    "` | `" +
+    mdCell(location) +
+    "` | " +
+    mdCell(finding.title) +
+    " | " +
+    finding.confirmation +
+    "/" +
+    finding.confidence +
+    " |"
+  );
+}
+
+function markdownAuditDetailLines(result: ScanResult): string[] {
+  const audit = result.audit;
+  if (!audit) return [];
+  const lines: string[] = ["", "## Audit findings", ""];
+  const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
+  if (active.length === 0) {
+    lines.push("No active findings.");
+  } else {
+    lines.push("| Severity | Rule | Location | Finding | Confirmation |", "| --- | --- | --- | --- | --- |");
+    for (const finding of active) lines.push(auditFindingRow(finding));
+  }
+  lines.push("", "### Coverage and limits", "");
+  lines.push("- Whole repository: " + (audit.coverage.wholeRepository ? "yes" : "no — " + (audit.coverage.wholeRepositoryReason ?? "unknown")));
+  lines.push("- Files indexed: " + audit.coverage.indexed + "/" + audit.coverage.sourceFiles + "; semantic parses: " + audit.coverage.parsed + "; call graphs: " + audit.coverage.semantic);
+  lines.push("- Languages: " + audit.coverage.languages.map((language) => language.displayName + " (" + language.semantic + ", " + language.files + " file(s))").join("; "));
+  for (const limitation of audit.coverage.limitations) lines.push("- " + mdCell(limitation));
+  return lines;
+}
+
+function markdownVerificationLines(result: ScanResult): string[] {
+  const verification = result.verification;
+  if (!verification) return [];
+  const lines = ["", "## Typecheck and lint", ""];
+  for (const layer of verification.layers.filter((entry) => entry.kind === "typecheck" || entry.kind === "lint")) {
     lines.push(
-      "",
-      "**" + passed + " passed, " + failed + " failed or errored, " + attentionCount + " need attention, " + skippedCount + " skipped/not run, " + result.checks.length + " total.**",
-      "",
+      "- **" + layer.kind + "**: " + layer.status + (layer.command ? " (`" + mdCell(layer.command) + "`)" : "") + (layer.diagnosis ? " — " + mdCell(layer.diagnosis.summary) : ""),
     );
-    const attention = result.checks.filter((check) => check.status !== "passed" && check.status !== "skipped" && check.status !== "not-run");
-    lines.push("### Needs attention", "");
-    if (attention.length === 0) lines.push("None.");
-    for (const check of attention) {
-      lines.push("- **" + mdCell(check.label) + "** (" + check.status + "): " + mdCell(check.summary));
-      if (check.detail) lines.push("  - " + mdCell(check.detail));
-    }
-    lines.push("", "### Passed", "");
-    const passedChecks = result.checks.filter((check) => check.status === "passed");
-    if (passedChecks.length === 0) lines.push("None.");
-    for (const check of passedChecks) lines.push("- " + mdCell(check.label) + ": " + mdCell(check.summary));
   }
-  if (result.gate) {
-    lines.push("", "## CI gate", "", result.gate.passed ? "**PASSED**" : "**FAILED**");
-    if (result.gate.failOn) lines.push("- Fail on: " + result.gate.failOn + (result.gate.failOn === "new" ? " findings only" : " or above"));
-    if (result.gate.minScore !== undefined) lines.push("- Minimum structural audit score: " + result.gate.minScore);
-    if (result.gate.reasons.length === 0) lines.push("- No gate violations.");
-    for (const reason of result.gate.reasons) lines.push("- " + mdCell(reason));
-  }
-  if (result.audit) {
-    const audit = result.audit;
-    const active = audit.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
-    lines.push("", "## Audit findings", "");
-    if (active.length === 0) lines.push("No active findings.");
-    else {
-      lines.push("| Severity | Rule | Location | Finding | Confirmation |", "| --- | --- | --- | --- | --- |");
-      for (const finding of active) {
-        const location = finding.location.file + (finding.location.line ? ":" + finding.location.line : "");
-        lines.push(
-          "| " +
-            finding.severity +
-            " | `" +
-            mdCell(finding.rule) +
-            "` | `" +
-            mdCell(location) +
-            "` | " +
-            mdCell(finding.title) +
-            " | " +
-            finding.confirmation +
-            "/" +
-            finding.confidence +
-            " |",
-        );
-      }
-    }
-    lines.push("", "### Coverage and limits", "");
-    lines.push("- Whole repository: " + (audit.coverage.wholeRepository ? "yes" : "no — " + (audit.coverage.wholeRepositoryReason ?? "unknown")));
-    lines.push("- Files indexed: " + audit.coverage.indexed + "/" + audit.coverage.sourceFiles + "; semantic parses: " + audit.coverage.parsed + "; call graphs: " + audit.coverage.semantic);
-    lines.push("- Languages: " + audit.coverage.languages.map((language) => language.displayName + " (" + language.semantic + ", " + language.files + " file(s))").join("; "));
-    for (const limitation of audit.coverage.limitations) lines.push("- " + mdCell(limitation));
-  }
-  if (result.verification) {
-    lines.push("", "## Typecheck and lint", "");
-    for (const layer of result.verification.layers.filter((entry) => entry.kind === "typecheck" || entry.kind === "lint")) {
-      lines.push("- **" + layer.kind + "**: " + layer.status + (layer.command ? " (`" + mdCell(layer.command) + "`)" : "") + (layer.diagnosis ? " — " + mdCell(layer.diagnosis.summary) : ""));
-    }
-  }
-  lines.push("", "---", "", "Generated by OpenPitStop. Static findings are leads, not proof of exploitability.", "");
-  return lines.join("\n");
+  return lines;
+}
+
+export function renderScanMarkdown(result: ScanResult): string {
+  const lines: string[] = [
+    "# Pitstop scan report",
+    "",
+    ...markdownHeaderLines(result),
+    ...markdownAuditSummaryLines(result),
+    ...markdownChecksLines(result),
+    ...markdownGateLines(result),
+    ...markdownAuditDetailLines(result),
+    ...markdownVerificationLines(result),
+    "",
+    "---",
+    "",
+    "Generated by OpenPitStop. Static findings are leads, not proof of exploitability.",
+    "",
+  ];
+  return redactText(lines.join("\n"));
 }
 
 export function writeScanMarkdown(repo: string, result: ScanResult, target?: string): string {
@@ -994,7 +1086,7 @@ export function renderSecurityFixes(r: ScanResult): string {
     );
     lines.push(`     ${chalk.green("fix:")} ${i.fix}`);
   });
-  return lines.join("\n");
+  return redactText(lines.join("\n"));
 }
 
 function mergeExit(code: number): void {
@@ -1033,6 +1125,112 @@ function parseReliabilityRuns(value: string | undefined): number {
   return parsed;
 }
 
+interface ScanCliOptions {
+  ledger?: boolean;
+  json?: boolean;
+  reliabilityRuns?: string;
+  reuse?: boolean;
+  report?: string;
+  failOn?: string;
+  minScore?: string;
+  profile?: string | boolean;
+}
+
+function parseScanCliValues(options: ScanCliOptions, policy: ProfileScanPolicy | undefined): {
+  reliabilityRuns: number;
+  failOn: ScanGateFailOn | undefined;
+  minScore: number | undefined;
+} {
+  const reliabilityRuns = parseReliabilityRuns(options.reliabilityRuns);
+  const failOn = options.failOn ? parseScanSeverity(options.failOn) : policy?.failOn;
+  const minScore = options.minScore !== undefined ? parseMinScore(options.minScore) : policy?.minScore;
+  return { reliabilityRuns, failOn, minScore };
+}
+
+function printScanStart(repo: string, options: ScanCliOptions, reliabilityRuns: number): void {
+  if (options.json) return;
+  console.log(
+    chalk.cyan(
+      `\nScanning ${repo}${options.ledger ? " with --ledger" : ""} ` +
+        `(reliability: ${reliabilityRuns} run${reliabilityRuns > 1 ? "s" : ""}) ...\n`,
+    ),
+  );
+}
+
+function prepareReusedScan(
+  repo: string,
+  options: ScanCliOptions,
+  gateOptions: ScanGateOptions,
+  failOn: ScanGateFailOn | undefined,
+  minScore: number | undefined,
+  reliabilityRuns: number,
+): ScanResult | null {
+  if (!options.reuse) return null;
+  const reused = reuseScan(repo, { ledger: options.ledger, reliabilityRuns, complete: true });
+  if (!reused) return null;
+  if (failOn !== undefined || minScore !== undefined) {
+    reused.gate = evaluateScanGate(reused, gateOptions);
+    // Reuse only refreshes the live proof; it never mints another
+    // timestamped history artifact.
+    persistScan(repo, reused, { latestOnly: true });
+  } else if (reused.gate) {
+    // Do not leave a stale gate in scan-latest.json when this invocation
+    // intentionally asks for no gate.
+    delete reused.gate;
+    persistScan(repo, reused, { latestOnly: true });
+  }
+  return reused;
+}
+
+function reportReusedScan(repo: string, reused: ScanResult, options: ScanCliOptions): void {
+  const markdown = writeScanMarkdown(repo, reused);
+  if (options.report) writeScanMarkdown(repo, reused, options.report);
+  if (options.json) {
+    console.log(JSON.stringify(redactDeep(reused), null, 2));
+  } else {
+    console.log(renderBox(reused));
+    console.log(renderSecurityFixes(reused));
+    console.log(
+      chalk.dim(
+        `\n[reuse] baseline from ${reused.timestamp} returned — sources unchanged, nothing re-ran.\nMarkdown: ${markdown}\n`,
+      ),
+    );
+  }
+  // Distinct codes: 1 gate failed, 2 bad usage, 3 ledger failed.
+  // Combined failures take the highest code, never silently overwrite.
+  if (reused.gate && !reused.gate.passed) mergeExit(1);
+  if (options.ledger && reused.ledger?.status !== "ok") mergeExit(3);
+}
+
+async function performScan(
+  repo: string,
+  options: ScanCliOptions,
+  reliabilityRuns: number,
+  gateOptions: ScanGateOptions,
+  failOn: ScanGateFailOn | undefined,
+  minScore: number | undefined,
+): Promise<{ result: ScanResult; file: string }> {
+  const run = async () => {
+    const { result, file } = await runScan(repo, {
+      ledger: options.ledger,
+      reliabilityRuns,
+      complete: true,
+      ...(failOn !== undefined || minScore !== undefined ? { gate: gateOptions } : {}),
+    });
+    return { result, file };
+  };
+  if (options.json) return run();
+  const spin = createSpinner("Running analyzers");
+  try {
+    const out = await run();
+    spin.succeed("Scan complete");
+    return out;
+  } catch (err: any) {
+    spin.fail("Scan failed");
+    throw err;
+  }
+}
+
 export const scan = new Command("scan")
   .description("Run every analyzer, the deep engineering audit and typecheck/lint, then report pass/fail and the score")
   .argument("[repo]", "path to the repo to scan", ".")
@@ -1055,6 +1253,11 @@ export const scan = new Command("scan")
     "exit 1 when the structural audit score is below n (0-100); fails closed when there is no auditable source",
   )
   .option(
+    "--profile [path]",
+    "apply .pitstop/profile.json scan policy (failOn, minScore); auto-loaded when present. " +
+      "Explicit CLI flags override the profile.",
+  )
+  .option(
     "--reuse",
     "token-economy: if the working tree is unchanged since the last scan, return the sealed " +
       "baseline after content/option/seal checks instead of re-running analyzers.",
@@ -1065,121 +1268,47 @@ export const scan = new Command("scan")
       "1 disables flaky detection, >2 costs an extra full suite run each)",
     "2",
   )
-  .action(
-    async (
-      repoArg: string,
-      options: {
-        ledger?: boolean;
-        json?: boolean;
-        reliabilityRuns?: string;
-        reuse?: boolean;
-        report?: string;
-        failOn?: string;
-        minScore?: string;
-      },
-    ) => {
-      const repo = path.resolve(repoArg);
-      let reliabilityRuns: number;
-      let failOn: ScanGateFailOn | undefined;
-      let minScore: number | undefined;
-      try {
-        reliabilityRuns = parseReliabilityRuns(options.reliabilityRuns);
-        failOn = options.failOn ? parseScanSeverity(options.failOn) : undefined;
-        minScore = options.minScore !== undefined ? parseMinScore(options.minScore) : undefined;
-      } catch (error: any) {
-        console.error(chalk.red(error.message));
-        process.exitCode = 2;
-        return;
-      }
-      const gateOptions: ScanGateOptions = { ...(failOn ? { failOn } : {}), ...(minScore !== undefined ? { minScore } : {}) };
-      if (!options.json) {
-        console.log(
-          chalk.cyan(
-            `\nScanning ${repo}${options.ledger ? " with --ledger" : ""} ` +
-              `(reliability: ${reliabilityRuns} run${reliabilityRuns > 1 ? "s" : ""}) ...\n`,
-          ),
-        );
-      }
+  .action(async (repoArg: string, options: ScanCliOptions) => {
+    const repo = path.resolve(repoArg);
+    let reliabilityRuns: number;
+    let failOn: ScanGateFailOn | undefined;
+    let minScore: number | undefined;
+    try {
+      const loaded = loadPolicyProfile(repo, options.profile);
+      ({ reliabilityRuns, failOn, minScore } = parseScanCliValues(options, loaded.profile?.scan));
+    } catch (error: any) {
+      console.error(chalk.red(error.message));
+      process.exitCode = 2;
+      return;
+    }
+    const gateOptions: ScanGateOptions = { ...(failOn ? { failOn } : {}), ...(minScore !== undefined ? { minScore } : {}) };
+    printScanStart(repo, options, reliabilityRuns);
 
-      // --reuse: unchanged tree → sealed baseline comes back in zero time.
-      if (options.reuse) {
-        const reused = reuseScan(repo, { ledger: options.ledger, reliabilityRuns, complete: true });
-        if (reused) {
-          if (failOn !== undefined || minScore !== undefined) {
-            reused.gate = evaluateScanGate(reused, gateOptions);
-            // Reuse only refreshes the live proof; it never mints another
-            // timestamped history artifact.
-            persistScan(repo, reused, { latestOnly: true });
-          } else if (reused.gate) {
-            // Do not leave a stale gate in scan-latest.json when this invocation
-            // intentionally asks for no gate.
-            delete reused.gate;
-            persistScan(repo, reused, { latestOnly: true });
-          }
-          const markdown = writeScanMarkdown(repo, reused);
-          if (options.report) writeScanMarkdown(repo, reused, options.report);
-          if (options.json) {
-            console.log(JSON.stringify(reused, null, 2));
-          } else {
-            console.log(renderBox(reused));
-            console.log(renderSecurityFixes(reused));
-            console.log(
-              chalk.dim(
-                `\n[reuse] baseline from ${reused.timestamp} returned — sources unchanged, nothing re-ran.\nMarkdown: ${markdown}\n`,
-              ),
-            );
-          }
-          // Distinct codes: 1 gate failed, 2 bad usage, 3 ledger failed.
-          // Combined failures take the highest code, never silently overwrite.
-          if (reused.gate && !reused.gate.passed) mergeExit(1);
-          if (options.ledger && reused.ledger?.status !== "ok") mergeExit(3);
-          return;
-        }
-      }
+    // --reuse: unchanged tree → sealed baseline comes back in zero time.
+    const reused = prepareReusedScan(repo, options, gateOptions, failOn, minScore, reliabilityRuns);
+    if (reused) {
+      reportReusedScan(repo, reused, options);
+      return;
+    }
 
-      const run = async () => {
-        const { result, file } = await runScan(repo, {
-          ledger: options.ledger,
-          reliabilityRuns,
-          complete: true,
-          ...(failOn !== undefined || minScore !== undefined ? { gate: gateOptions } : {}),
-        });
-        return { result, file };
-      };
+    const { result, file } = await performScan(repo, options, reliabilityRuns, gateOptions, failOn, minScore);
+    if (failOn !== undefined || minScore !== undefined) result.gate = evaluateScanGate(result, gateOptions);
+    else delete result.gate;
+    const markdown = writeScanMarkdown(repo, result);
+    if (options.report) writeScanMarkdown(repo, result, options.report);
+    if (result.gate && !result.gate.passed) mergeExit(1);
+    if (options.ledger && result.ledger?.status !== "ok") mergeExit(3);
+    if (options.json) {
+      console.log(JSON.stringify(redactDeep(result), null, 2));
+      return;
+    }
 
-      let result: ScanResult;
-      let file: string;
-      if (options.json) {
-        ({ result, file } = await run());
-      } else {
-        const spin = createSpinner("Running analyzers");
-        try {
-          ({ result, file } = await run());
-          spin.succeed("Scan complete");
-        } catch (err: any) {
-          spin.fail("Scan failed");
-          throw err;
-        }
-      }
-
-      if (failOn !== undefined || minScore !== undefined) result.gate = evaluateScanGate(result, gateOptions);
-      else delete result.gate;
-      const markdown = writeScanMarkdown(repo, result);
-      if (options.report) writeScanMarkdown(repo, result, options.report);
-      if (result.gate && !result.gate.passed) mergeExit(1);
-      if (options.ledger && result.ledger?.status !== "ok") mergeExit(3);
-      if (options.json) {
-        console.log(JSON.stringify(result, null, 2));
-        return;
-      }
-
-      console.log(renderBox(result));
-      console.log(renderSecurityFixes(result));
-      console.log(chalk.dim(`\nReports written to ${file}\nMarkdown: ${markdown}\n`));
-      // Pure-CLI users get the sticky-loop card too — no agent required.
-      await printNextCard(repo);
-    },
-  );
+    console.log(renderBox(result));
+    console.log(renderSecurityFixes(result));
+    console.log(chalk.dim(`\nReports written to ${file}\nMarkdown: ${markdown}\n`));
+    // Pure-CLI users get the sticky-loop card too — no agent required.
+    await printNextCard(repo);
+  });
 
 export function runScan(...args: Parameters<typeof runScanImpl>): ReturnType<typeof runScanImpl> {
   return candidateRun(args[0], () => runScanImpl(...args));

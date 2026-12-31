@@ -14,7 +14,7 @@ const PY_EXTS = [".py"];
 const GO_EXTS = [".go"];
 const RUST_EXTS = [".rs"];
 
-export interface BuiltEdges {
+interface BuiltEdges {
   edges: Map<string, Set<string>>;
   lang: Language;
   engine: string;
@@ -25,35 +25,40 @@ export interface BuiltEdges {
  * installed, otherwise falls back to a regex-based import scanner that works
  * for both JS/TS and Python. Returns null for unsupported (non JS/TS/Python) repos.
  */
+function madgeGraph(repo: string, lang: Language): BuiltEdges | null {
+  if (!commandExists("madge")) return null;
+  const r = safeExec(
+    "madge",
+    [repo, "--json", "--circular", "--extensions", "ts,tsx,js,jsx"],
+    repo,
+    120000,
+  );
+  if (r.code !== 0 || !r.stdout) return null;
+  try {
+    const json = JSON.parse(r.stdout);
+    const modules: Record<string, string[]> = json.modules ?? {};
+    const edges = new Map<string, Set<string>>();
+    for (const [from, deps] of Object.entries(modules)) {
+      edges.set(from, new Set(deps));
+    }
+    return { edges, lang, engine: "madge" };
+  } catch {
+    /* fall through to regex */
+    return null;
+  }
+}
+
 export function buildEdges(repo: string): BuiltEdges | null {
   const lang = detectLanguage(repo);
   if (lang !== "js" && lang !== "python" && lang !== "go" && lang !== "rust") return null;
 
-  if (lang === "js" && commandExists("madge")) {
-    const r = safeExec(
-      "madge",
-      [repo, "--json", "--circular", "--extensions", "ts,tsx,js,jsx"],
-      repo,
-      120000,
-    );
-    if (r.code === 0 && r.stdout) {
-      try {
-        const json = JSON.parse(r.stdout);
-        const modules: Record<string, string[]> = json.modules ?? {};
-        const edges = new Map<string, Set<string>>();
-        for (const [from, deps] of Object.entries(modules)) {
-          edges.set(from, new Set(deps));
-        }
-        return { edges, lang, engine: "madge" };
-      } catch {
-        /* fall through to regex */
-      }
-    }
+  if (lang === "js") {
+    const madge = madgeGraph(repo, lang);
+    if (madge) return madge;
   }
-
   if (lang === "go") return { edges: goGraph(repo), lang, engine: "go-imports" };
-if (lang === "rust") return { edges: rustGraph(repo), lang, engine: "rust-mods" };
-const exts = lang === "js" ? JS_EXTS : PY_EXTS;
+  if (lang === "rust") return { edges: rustGraph(repo), lang, engine: "rust-mods" };
+  const exts = lang === "js" ? JS_EXTS : PY_EXTS;
   return { edges: regexGraph(repo, exts, lang), lang, engine: "regex" };
 }
 
@@ -146,7 +151,7 @@ function regexGraph(
       } else if (spec.startsWith(".")) {
         resolved = resolveJsRelative(dir, spec, fileSet);
       }
-      if (resolved && edges.has(resolved)) edges.get(f)!.add(resolved);
+      if (resolved && edges.has(resolved)) edges.get(f)?.add(resolved);
     }
   }
   return edges;
@@ -161,6 +166,9 @@ function resolveJsRelative(
   const ext = path.extname(base);
   const stem = ext ? base.slice(0, -ext.length) : base;
   const exts = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+  // An explicit non-JS extension (for example ./brand.json) is not a TypeScript
+  // module. Falling back to brand.ts would invent a self-import that does not exist.
+  if (ext && !exts.includes(ext)) return fileSet.has(base) ? base : null;
   const candidates: string[] = [...exts.map((e) => stem + e)];
   for (const e of exts) {
     candidates.push(path.join(stem, "index" + e));
@@ -174,8 +182,9 @@ function resolvePythonRelative(dir: string, spec: string): string | null {
   const rest = spec.slice(dots).split(".").filter(Boolean);
   let base = dir;
   for (let i = 0; i < dots - 1; i++) base = path.dirname(base);
-  const target = path.resolve(base, ...rest) + ".py";
-  const pkg = path.join(path.resolve(base, ...rest), "__init__.py");
+  const resolved = path.resolve(base, ...rest);
+  const target = resolved + ".py";
+  const pkg = path.join(resolved, "__init__.py");
   if (fs.existsSync(target)) return target;
   if (fs.existsSync(pkg)) return pkg;
   return null;
@@ -249,7 +258,7 @@ function goGraph(repo: string): Map<string, Set<string>> {
       const rest = spec.slice(modulePath.length).replace(/^\/+/, "");
       const targetDir = rest ? path.resolve(repo, rest) : path.resolve(repo);
       for (const target of byDir.get(targetDir) ?? []) {
-        if (target !== f) edges.get(f)!.add(target);
+        if (target !== f) edges.get(f)?.add(target);
       }
     }
   }
@@ -283,13 +292,80 @@ function rustSrcRootFor(repo: string, file: string): string {
  * attributes are honored. Macro-generated modules are invisible, which the
  * language docs disclose.
  */
+type RustEdgeAdder = (from: string, target: string) => void;
+
+function collectRustPathAttributes(
+  file: string,
+  content: string,
+  dir: string,
+  add: RustEdgeAdder,
+): void {
+  for (const m of content.matchAll(/#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g)) {
+    add(file, path.resolve(dir, m[1]));
+  }
+}
+
+function collectRustModDecls(
+  file: string,
+  content: string,
+  dir: string,
+  add: RustEdgeAdder,
+): void {
+  for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gm)) {
+    for (const candidate of [path.join(dir, m[1] + ".rs"), path.join(dir, m[1], "mod.rs")]) {
+      add(file, candidate);
+    }
+  }
+}
+
+function collectRustCrateUses(
+  file: string,
+  content: string,
+  srcRoot: string,
+  add: RustEdgeAdder,
+): void {
+  for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+crate\s*::\s*([A-Za-z_][A-Za-z0-9_:]*)/gm)) {
+    const parts = m[1].split("::").filter(Boolean);
+    for (const candidate of rustCandidates(srcRoot, parts)) add(file, candidate);
+  }
+}
+
+function collectRustSuperUses(
+  file: string,
+  content: string,
+  dir: string,
+  add: RustEdgeAdder,
+): void {
+  for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+((?:super\s{0,8}::\s{0,8}){1,32})([A-Za-z_][A-Za-z0-9_:]*)/gm)) {
+    const levels = (m[1].match(/super/g) ?? []).length;
+    let base = dir;
+    for (let i = 0; i < levels; i++) base = path.dirname(base);
+    for (const candidate of rustCandidates(base, m[2].split("::").filter(Boolean))) {
+      add(file, candidate);
+    }
+  }
+}
+
+function collectRustSelfUses(
+  file: string,
+  content: string,
+  dir: string,
+  add: RustEdgeAdder,
+): void {
+  for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+self\s*::\s*([A-Za-z_][A-Za-z0-9_:]*)/gm)) {
+    for (const candidate of rustCandidates(dir, m[1].split("::").filter(Boolean))) {
+      add(file, candidate);
+    }
+  }
+}
+
 function rustGraph(repo: string): Map<string, Set<string>> {
   const files = walkFiles(repo, RUST_EXTS);
   const fileSet = new Set(files);
   const edges = new Map<string, Set<string>>();
   for (const f of files) edges.set(f, new Set());
   const add = (from: string, target: string) => {
-    if (target !== from && fileSet.has(target)) edges.get(from)!.add(target);
+    if (target !== from && fileSet.has(target)) edges.get(from)?.add(target);
   };
   for (const f of files) {
     let content: string;
@@ -299,31 +375,12 @@ function rustGraph(repo: string): Map<string, Set<string>> {
       continue;
     }
     const dir = path.dirname(f);
-
-    for (const m of content.matchAll(/#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g)) {
-      add(f, path.resolve(dir, m[1]));
-    }
-
-    for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gm)) {
-      for (const candidate of [path.join(dir, m[1] + ".rs"), path.join(dir, m[1], "mod.rs")]) add(f, candidate);
-    }
-
+    collectRustPathAttributes(f, content, dir, add);
+    collectRustModDecls(f, content, dir, add);
     const srcRoot = rustSrcRootFor(repo, f);
-    for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+crate\s*::\s*([A-Za-z_][A-Za-z0-9_:]*)/gm)) {
-      const parts = m[1].split("::").filter(Boolean);
-      for (const candidate of rustCandidates(srcRoot, parts)) add(f, candidate);
-    }
-
-    for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+((?:super\s*::\s*)+)([A-Za-z_][A-Za-z0-9_:]*)/gm)) {
-      const levels = (m[1].match(/super/g) ?? []).length;
-      let base = dir;
-      for (let i = 0; i < levels; i++) base = path.dirname(base);
-      for (const candidate of rustCandidates(base, m[2].split("::").filter(Boolean))) add(f, candidate);
-    }
-
-    for (const m of content.matchAll(/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+self\s*::\s*([A-Za-z_][A-Za-z0-9_:]*)/gm)) {
-      for (const candidate of rustCandidates(dir, m[1].split("::").filter(Boolean))) add(f, candidate);
-    }
+    collectRustCrateUses(f, content, srcRoot, add);
+    collectRustSuperUses(f, content, dir, add);
+    collectRustSelfUses(f, content, dir, add);
   }
   return edges;
 }

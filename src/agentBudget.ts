@@ -5,6 +5,7 @@ import { execa } from "execa";
 
 export interface AgentLimits { maxCalls: number; maxSeconds: number; maxPromptChars: number; maxCostUsd?: number }
 export const DEFAULT_AGENT_LIMITS: AgentLimits = { maxCalls: 3, maxSeconds: 600, maxPromptChars: 48000 };
+const USD_SCALE = 1_000_000;
 
 export function positiveLimit(value: string | number, name: string, integer = true): number {
   const n = Number(value);
@@ -69,7 +70,7 @@ export class AgentBudget {
       if (bin !== "claude" || !argv.some(a => a === "-p" || a === "--print"))
         throw new Error("a dollar ceiling currently requires Claude CLI print mode; this provider cannot enforce it, so no agent was started");
       if (argv.some(a => a.startsWith("--max-budget-usd"))) throw new Error("set the dollar ceiling with Pitstop --max-cost-usd, not duplicate agent flags");
-      const allocation = Math.floor(this.limits.maxCostUsd * 1e6 / this.limits.maxCalls) / 1e6;
+      const allocation = Math.floor(this.limits.maxCostUsd * USD_SCALE / this.limits.maxCalls) / USD_SCALE;
       if (allocation <= 0) throw new Error("dollar ceiling is too small for this call allowance");
       argv.splice(1, 0, "--max-budget-usd", String(allocation));
       this.allocatedUsd += allocation;
@@ -107,7 +108,13 @@ export async function runBudgetedAgent(repo: string, command: string, prompt: st
   const kill = async () => {
     if (!child.pid) return;
     if (process.platform === "win32") await execa("taskkill", ["/pid", String(child.pid), "/T", "/F"], { reject: false, windowsHide: true }).catch(() => {});
-    else { try { process.kill(-child.pid, "SIGKILL"); } catch {} }
+    else {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* The child may already have exited, or the process group is gone. */
+      }
+    }
   };
   const timer = setTimeout(() => { timedOut = true; void kill(); }, Math.min(timeoutMs, budget.remainingMs()));
   try { const result = await child; return timedOut ? -1 : result.exitCode ?? -1; }

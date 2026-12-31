@@ -77,7 +77,6 @@ export function detectTestTamper(changes: FileChange[]): IntegrityFinding[] {
 
     const beforeNames = extractTestNames(c.before);
     const afterNames = new Set(extractTestNames(c.after).map((n) => n.name));
-    const beforeNameSet = new Set(beforeNames.map((n) => n.name));
 
     // CONFIRMED: an entire test case (by name) was removed.
     for (const n of beforeNames) {

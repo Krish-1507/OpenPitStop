@@ -1,5 +1,5 @@
 import type { Language } from "./util.js";
-import type { Finding } from "../findings/schema.js";
+import type { Finding } from "../findings/types.js";
 import type { FindingSeverity } from "../audit/types.js";
 
 /**
@@ -104,6 +104,8 @@ export interface ReliabilityResult {
 }
 
 export interface DuplicateFunction {
+  /** Stable identity derived from both locations and the function name. */
+  id: string;
   /** Function name when identical, else "<unnamed>". */
   name: string;
   files: { file: string; line: number }[];

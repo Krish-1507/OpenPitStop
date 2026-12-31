@@ -116,14 +116,25 @@ function assertionBody(f: PenFinding, marker: string): string[] {
   }
 }
 
-/** For static secret findings: guard the exact credential string. */
+/** Pattern for the credential class named by the finding; never embeds a secret. */
+function secretGuardPattern(title: string): string {
+  const t = title.toLowerCase();
+  if (t.includes("aws")) return "\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b";
+  if (t.includes("github")) return "\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b";
+  if (t.includes("stripe")) return "\\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}\\b";
+  if (t.includes("razorpay")) return "\\brz[p_]_(?:live|test)_[A-Za-z0-9]{10,}\\b";
+  if (t.includes("google")) return "\\bAIza[0-9A-Za-z_-]{35}\\b";
+  if (t.includes("slack")) return "\\bxox[baprs]-[0-9A-Za-z-]{10,}\\b";
+  if (t.includes("private key")) return "-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----";
+  return "\\b(?:[A-Z][A-Z0-9_]{3,})?(?:PASSWORD|PASSWD|SECRET|API_?KEY|TOKEN|PRIVATE_?KEY)\\s*[:=]\\s*[\"'][^\"'\\s]{12,}[\"']";
+}
+
+/** For static secret findings: guard the credential shape without embedding it. */
 function secretGuardBody(f: PenFinding, fileRel: string): string[] {
-  const secretFragment = (f.description.match(/\(([^)]{4,})…\)/) || [])[1] ?? "";
-  const needle = secretFragment.slice(0, 8);
-  if (!needle) return [];
   return [
     `const content = readFileSync(${J(fileRel)}, "utf8");`,
-    `assert.ok(!content.includes(${J(needle)}), "the committed credential fragment '" + ${J(needle)} + "' is still in " + ${J(fileRel)} + " — rotate and remove it");`,
+    `const guard = new RegExp(${J(secretGuardPattern(f.title))}, "i");`,
+    `assert.ok(!guard.test(content), "a committed credential is still present in " + ${J(fileRel)} + " — rotate and remove it");`,
   ];
 }
 
@@ -164,7 +175,7 @@ export function generatePenRepro(repo: string, f: PenFinding): ReproOutcome {
       `// OpenPitStop permanent repro test — finding ${f.id}`,
       `// Linked from .pitstop/pen-latest.json.`,
       `//`,
-      `// A committed credential guard: while the secret fragment below is present`,
+      `// A committed credential guard: while the credential shape is present`,
       `// in the file, this test FAILS. Rotate the secret, remove it, and it PASSES.`,
     ].join("\n");
     const body = secretGuardBody(f, fileRel);

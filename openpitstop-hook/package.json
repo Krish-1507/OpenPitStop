@@ -1,0 +1,26 @@
+{
+  "name": "viral-hook-launch-film",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "brand": "node scripts/brand.mjs",
+    "studio": "remotion studio src/index.tsx",
+    "typecheck": "tsc --noEmit",
+    "render": "remotion render src/index.tsx Hook out/hook.mp4 --crf=13 --log=error",
+    "sheet": "node scripts/sheet.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.549",
+    "@remotion/renderer": "4.0.549",
+    "lucide-react": "0.544.0",
+    "playwright-core": "1.55.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "remotion": "4.0.549"
+  },
+  "devDependencies": {
+    "@types/react": "19.1.12",
+    "@types/react-dom": "19.1.9",
+    "typescript": "5.9.2"
+  }
+}

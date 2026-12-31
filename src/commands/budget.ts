@@ -3,9 +3,9 @@ import chalk from "chalk";
 import boxen from "boxen";
 import path from "node:path";
 import fs from "node:fs";
-import { computeScore } from "../report/score.js";
 import type { ScanResult } from "../analyzers/types.js";
 import { readyCheck } from "./readyCheck.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 /**
  * `pitstop budget` — the token-economy ledger.
@@ -101,7 +101,7 @@ export const budgetCmd = new Command("budget")
     const rc = readyCheck(repo);
 
     if (options.json) {
-      console.log(JSON.stringify({ repo, ...b, readyCheck: rc }, null, 2));
+      console.log(JSON.stringify(redactDeep({ repo, ...b, readyCheck: rc }), null, 2));
       return;
     }
 
@@ -128,13 +128,13 @@ export const budgetCmd = new Command("budget")
     lines.push(`  scan --reuse inside the loop; full scan only at the end`);
     lines.push(`  verify during iteration, full reliability runs only on the final pass`);
     console.log(
-      boxen(lines.join("\n"), {
+      redactText(boxen(lines.join("\n"), {
         title: " PITSTOP — Budget ",
         titleAlignment: "center",
         borderStyle: "round",
         padding: 1,
         borderColor: "cyan",
-      }),
+      })),
     );
   });
 

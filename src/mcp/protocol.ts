@@ -18,6 +18,8 @@
  * implement.
  */
 
+import { redactDeep, redactText } from "../security/redact.js";
+
 export interface McpTool {
   name: string;
   description: string;
@@ -50,9 +52,9 @@ const ErrorCode = {
 
 function respond(id: unknown, result: unknown, error: { code: number; message: string } | null): string {
   if (error) {
-    return JSON.stringify({ jsonrpc: "2.0", id, error: { code: error.code, message: error.message } });
+    return JSON.stringify({ jsonrpc: "2.0", id, error: { code: error.code, message: redactText(error.message) } });
   }
-  return JSON.stringify({ jsonrpc: "2.0", id, result });
+  return JSON.stringify({ jsonrpc: "2.0", id, result: redactDeep(result) });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -130,7 +132,7 @@ export function createMcpHandler(options: {
         const callArgs = isRecord(params.arguments) ? (params.arguments as Record<string, unknown>) : {};
         try {
           const value = await tool.handler(callArgs);
-          return respond(id, { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] }, null);
+          return respond(id, { content: [{ type: "text", text: JSON.stringify(redactDeep(value), null, 2) }] }, null);
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           return respond(

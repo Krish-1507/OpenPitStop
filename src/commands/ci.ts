@@ -6,6 +6,7 @@ import { runAllAnalyzers } from "../analyzers/index.js";
 import { correlate } from "../graph/correlate.js";
 import { runScan } from "./scan.js";
 import { safeExec } from "../analyzers/util.js";
+import { redactText } from "../security/redact.js";
 import {
   buildModel,
   renderMarkdown,
@@ -98,7 +99,7 @@ export const ci = new Command("ci")
       title: "CI Report",
     });
 
-    console.log(markdown);
+    console.log(redactText(markdown));
   });
 
 function buildHeaderNote(baseRef: string, hasBase: boolean): string {

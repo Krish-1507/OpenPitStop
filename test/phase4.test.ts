@@ -1,21 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { buildArchitectureMap } from "../src/architecture/map.js";
 import { computeImpact, isTestFile, testStem, needsApprovalOrForbidden } from "../src/architecture/impact.js";
 import { createPlan, loadLatestPlan, checkPlanScope, validatePlan, type PlanImpact } from "../src/verify/plan.js";
-
-function mkRepo(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-p4-"));
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  return dir;
-}
+import { tmpRepo as mkRepo } from "./helpers/initRepo.js";
 
 const PACKAGE = JSON.stringify({ name: "fx", version: "0.0.0", scripts: { test: "node --test", build: "tsc -p ." } }, null, 2);
 const ARCH = JSON.stringify(

@@ -1,7 +1,8 @@
 import { candidateMismatch, captureCandidate } from "../candidate.js";
 import fs from "node:fs";
 import path from "node:path";
-import { seal, checkEvidence, canonicalize, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { sealRedacted, checkEvidence, canonicalize, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { redactText } from "../security/redact.js";
 
 /**
  * chain.ts — the unified, explainable VERIFICATION EVIDENCE CHAIN.
@@ -99,7 +100,9 @@ export function latestPitstopDoc(dir: string, prefix: string, exclude: string[] 
         latestMtime = st;
         latest = p;
       }
-    } catch {}
+    } catch {
+      /* entry vanished between readdir and stat; keep scanning */
+    }
   }
   if (!latest) return null;
   try {
@@ -121,167 +124,186 @@ function pickSha(doc: any): string | undefined {
   return doc?.candidate?.sha ?? doc?.candidate?.commitSha ?? doc?.commitSha ?? doc?.sha ?? undefined;
 }
 
+const VERDICT_STATUS = new Map<string, { status: ChainStatus; blocking: boolean }>([
+  ["VERIFIED", { status: "PASS", blocking: false }],
+  ["STATE_VERIFIED", { status: "PASS", blocking: false }],
+  ["SATISFIED", { status: "PASS", blocking: false }],
+  ["HOLDOUT_PASS", { status: "PASS", blocking: false }],
+  ["NO_REGRESSION", { status: "PASS", blocking: false }],
+  ["VERIFIER_VALID", { status: "PASS", blocking: false }],
+  ["FAILED", { status: "FAIL", blocking: true }],
+  ["STATE_MISMATCH", { status: "FAIL", blocking: true }],
+  ["NOT_SATISFIED", { status: "FAIL", blocking: true }],
+  ["HOLDOUT_FAIL", { status: "FAIL", blocking: true }],
+  ["REGRESSION", { status: "FAIL", blocking: true }],
+  ["VERIFIER_BROKEN", { status: "FAIL", blocking: true }],
+  ["UNPROVEN", { status: "UNPROVEN", blocking: false }],
+  ["HOLDOUT_UNPROVEN", { status: "UNPROVEN", blocking: false }],
+  ["VERIFIER_WEAK", { status: "UNPROVEN", blocking: false }],
+  ["INTEGRITY_FAILURE", { status: "FAIL", blocking: true }],
+  ["HOLDOUT_INTEGRITY_FAILURE", { status: "FAIL", blocking: true }],
+]);
+
 function statusFromVerdict(verdict: string | undefined): { status: ChainStatus; blocking: boolean } {
-  switch (verdict) {
-    case "VERIFIED":
-    case "STATE_VERIFIED":
-    case "SATISFIED":
-    case "HOLDOUT_PASS":
-    case "NO_REGRESSION":
-    case "VERIFIER_VALID":
-      return { status: "PASS", blocking: false };
-    case "FAILED":
-    case "STATE_MISMATCH":
-    case "NOT_SATISFIED":
-    case "HOLDOUT_FAIL":
-    case "REGRESSION":
-    case "VERIFIER_BROKEN":
-      return { status: "FAIL", blocking: true };
-    case "UNPROVEN":
-    case "HOLDOUT_UNPROVEN":
-    case "VERIFIER_WEAK":
-      return { status: "UNPROVEN", blocking: false };
-    case "INTEGRITY_FAILURE":
-    case "HOLDOUT_INTEGRITY_FAILURE":
-      return { status: "FAIL", blocking: true };
-    default:
-      return { status: "UNPROVEN", blocking: false };
-  }
+  return VERDICT_STATUS.get(verdict ?? "") ?? { status: "UNPROVEN", blocking: false };
 }
 
-/** Build the chain from the REAL evidence documents in <repo>/.pitstop. */
-export function buildEvidenceChain(repo: string): EvidenceChain {
-  const repoAbs = path.resolve(repo);
-  const pitstop = path.join(repoAbs, ".pitstop");
-  const items: ChainItem[] = [];
-  const reasons: string[] = [];
+type ChainCategory = (typeof CATEGORIES)[number];
 
-  for (const cat of CATEGORIES) {
-    const found = latestDoc(pitstop, cat.prefix, cat.exclude);
-    if (!found) {
-      items.push({
-        id: cat.id,
-        category: cat.category,
-        status: "NOT_CONFIGURED",
-        evidenceRef: "",
-        reason: `${cat.label}: never run — no evidence document in .pitstop/`,
-      });
-      continue;
-    }
-    const { file, doc, check } = found;
-    const relRef = path.relative(repoAbs, file) || file;
-    const digest = check.digest;
+interface ChainItemContext {
+  relRef: string;
+  digest: string;
+}
 
-    // integrity of the evidence document itself
-    if (check.status === "tampered" || !doc) {
-      items.push({
-        id: cat.id,
-        category: cat.category,
-        status: "TAMPERED",
-        evidenceRef: relRef,
-        digest,
-        reason: `${cat.label}: evidence is TAMPERED or unreadable — ${check.reason ?? "digest mismatch"}. The verdict cannot be trusted.`,
-      });
-      reasons.push(`${cat.label} evidence is tampered or malformed (${relRef})`);
-      continue;
-    }
+function notConfiguredChainItem(cat: ChainCategory): ChainItem {
+  return {
+    id: cat.id,
+    category: cat.category,
+    status: "NOT_CONFIGURED",
+    evidenceRef: "",
+    reason: `${cat.label}: never run — no evidence document in .pitstop/`,
+  };
+}
 
-    const sha = pickSha(doc);
-    const ts = doc.timestamp;
+function tamperedChainItem(
+  cat: ChainCategory,
+  relRef: string,
+  digest: string,
+  check: EvidenceCheck,
+): ChainItem {
+  return {
+    id: cat.id,
+    category: cat.category,
+    status: "TAMPERED",
+    evidenceRef: relRef,
+    digest,
+    reason: `${cat.label}: evidence is TAMPERED or unreadable — ${check.reason ?? "digest mismatch"}. The verdict cannot be trusted.`,
+  };
+}
 
-    if (cat.id === "tests" || cat.id === "security") {
-      // scan-derived items
-      const sec = cat.id === "security";
-      const section = sec ? doc.security : doc.tests;
-      if (!section || section.status === "skipped") {
-        items.push({
-          id: cat.id, category: cat.category, status: "SKIPPED",
-          timestamp: doc.timestamp, evidenceRef: relRef, digest,
-          reason: `${cat.label}: the underlying scan recorded this category as skipped (tool not installed or not applicable)`,
-        });
-        continue;
-      }
-      if (sec) {
-        const n = (section.issues ?? []).length;
-        items.push({
-          id: cat.id, category: cat.category, status: "PASS",
-          timestamp: doc.timestamp, commitSha: undefined, evidenceRef: relRef, digest,
-          outputs: `${n} finding(s)`,
-          reason: `security scan ran — ${n} finding(s) observed${n > 0 ? " (findings are evidence, not a verification failure)" : ""}`,
-        });
-      } else {
-        const failed = section.failed ?? 0;
-        const passed = section.passed ?? 0;
-        items.push({
-          id: cat.id, category: cat.category, status: failed > 0 ? "FAIL" : "PASS",
-          timestamp: doc.timestamp, evidenceRef: relRef, digest,
-          outputs: `${passed} passed / ${failed} failed`,
-          reason: failed > 0 ? `${failed} test(s) failing in the scan baseline` : `${passed} test(s) passing in the scan baseline`,
-        });
-      }
-      continue;
-    }
-
-    if (cat.id === "pen") {
-      const findings = doc.findings ?? [];
-      const proven = findings.filter((f: any) => f.proofStatus === "proven" || f.verdict === "proven").length;
-      items.push({
-        id: cat.id, category: cat.category, status: "PASS",
-        timestamp: doc.timestamp, evidenceRef: relRef, digest,
-        outputs: `${findings.length} finding(s)${proven ? `, ${proven} proven` : ""}`,
-        reason: `pen-test evidence present — ${findings.length} finding(s), ${proven} proven by live attack (findings are evidence, not a verification failure)`,
-      });
-      continue;
-    }
-
-    if (cat.id === "integrity") {
-      const iv = doc.integrity?.verdict ?? "CLEAN";
-      const blocked = doc.blocked === true;
-      let status: ChainStatus;
-      let reason: string;
-      if (iv === "CONFIRMED_CHEAT" || blocked) {
-        status = "FAIL";
-        reason = `integrity gate ${iv} — agent-cheat detectors confirmed manipulation; the change is blocked`;
-      } else if (iv === "SUSPICIOUS") {
-        status = "UNPROVEN";
-        reason = "integrity gate SUSPICIOUS — needs human review before trusting the change";
-      } else {
-        status = "PASS";
-        reason = "integrity gate CLEAN — no cheat patterns in the diff";
-      }
-      if (doc.baselineEvidence?.status === "tampered") {
-        status = "TAMPERED";
-        reason = "the verify report's baseline evidence was edited after OpenPitStop signed it";
-      }
-      items.push({
-        id: cat.id, category: cat.category, status,
-        timestamp: doc.timestamp, evidenceRef: relRef, digest,
-        outputs: iv,
-        reason,
-      });
-      if (status === "FAIL") reasons.push(reason);
-      continue;
-    }
-
-    // verdict-carrying documents (baseline/state/acceptance/holdout/regression/verifier)
-    const { status, blocking } = statusFromVerdict(doc.verdict);
-    const reasonText: string = Array.isArray(doc.reasons) && doc.reasons.length ? doc.reasons.join(" ") : `verdict ${doc.verdict ?? "unknown"}`;
-    items.push({
-      id: cat.id,
-      category: cat.category,
-      status,
-      timestamp: ts,
-      commitSha: sha,
-      command: doc.command ?? doc.verification?.command,
-      inputs: doc.suite ? `suite ${doc.suite.id ?? ""} (hash ${String(doc.suite.hash ?? "").slice(0, 12)})` : doc.contract ? `contract ${doc.contract.id} (hash ${String(doc.contract.hash ?? "").slice(0, 12)})` : undefined,
-      outputs: doc.verdict,
-      evidenceRef: relRef,
-      digest,
-      reason: `${cat.label}: ${doc.verdict ?? "unknown"} — ${reasonText.slice(0, 300)}`,
-    });
-    if (blocking) reasons.push(`${cat.label}: ${doc.verdict} — ${reasonText.slice(0, 200)}`);
+function buildScanChainItem(cat: ChainCategory, doc: any, ctx: ChainItemContext): ChainItem {
+  const sec = cat.id === "security";
+  const section = sec ? doc.security : doc.tests;
+  if (!section || section.status === "skipped") {
+    return {
+      id: cat.id, category: cat.category, status: "SKIPPED",
+      timestamp: doc.timestamp, evidenceRef: ctx.relRef, digest: ctx.digest,
+      reason: `${cat.label}: the underlying scan recorded this category as skipped (tool not installed or not applicable)`,
+    };
   }
+  if (sec) {
+    const n = (section.issues ?? []).length;
+    return {
+      id: cat.id, category: cat.category, status: "PASS",
+      timestamp: doc.timestamp, commitSha: undefined, evidenceRef: ctx.relRef, digest: ctx.digest,
+      outputs: `${n} finding(s)`,
+      reason: `security scan ran — ${n} finding(s) observed${n > 0 ? " (findings are evidence, not a verification failure)" : ""}`,
+    };
+  }
+  const failed = section.failed ?? 0;
+  const passed = section.passed ?? 0;
+  return {
+    id: cat.id, category: cat.category, status: failed > 0 ? "FAIL" : "PASS",
+    timestamp: doc.timestamp, evidenceRef: ctx.relRef, digest: ctx.digest,
+    outputs: `${passed} passed / ${failed} failed`,
+    reason: failed > 0 ? `${failed} test(s) failing in the scan baseline` : `${passed} test(s) passing in the scan baseline`,
+  };
+}
 
+function buildPenChainItem(cat: ChainCategory, doc: any, ctx: ChainItemContext): ChainItem {
+  const findings = doc.findings ?? [];
+  const proven = findings.filter((f: any) => f.proofStatus === "proven" || f.verdict === "proven").length;
+  return {
+    id: cat.id, category: cat.category, status: "PASS",
+    timestamp: doc.timestamp, evidenceRef: ctx.relRef, digest: ctx.digest,
+    outputs: `${findings.length} finding(s)${proven ? `, ${proven} proven` : ""}`,
+    reason: `pen-test evidence present — ${findings.length} finding(s), ${proven} proven by live attack (findings are evidence, not a verification failure)`,
+  };
+}
+
+function buildIntegrityChainItem(
+  cat: ChainCategory,
+  doc: any,
+  ctx: ChainItemContext,
+): { item: ChainItem; failReason?: string } {
+  const iv = doc.integrity?.verdict ?? "CLEAN";
+  const blocked = doc.blocked === true;
+  let status: ChainStatus;
+  let reason: string;
+  if (iv === "CONFIRMED_CHEAT" || blocked) {
+    status = "FAIL";
+    reason = `integrity gate ${iv} — agent-cheat detectors confirmed manipulation; the change is blocked`;
+  } else if (iv === "SUSPICIOUS") {
+    status = "UNPROVEN";
+    reason = "integrity gate SUSPICIOUS — needs human review before trusting the change";
+  } else {
+    status = "PASS";
+    reason = "integrity gate CLEAN — no cheat patterns in the diff";
+  }
+  if (doc.baselineEvidence?.status === "tampered") {
+    status = "TAMPERED";
+    reason = "the verify report's baseline evidence was edited after OpenPitStop signed it";
+  }
+  const item: ChainItem = {
+    id: cat.id, category: cat.category, status,
+    timestamp: doc.timestamp, evidenceRef: ctx.relRef, digest: ctx.digest,
+    outputs: iv,
+    reason,
+  };
+  return { item, failReason: status === "FAIL" ? reason : undefined };
+}
+
+function verdictReasonText(doc: any): string {
+  return Array.isArray(doc.reasons) && doc.reasons.length ? doc.reasons.join(" ") : `verdict ${doc.verdict ?? "unknown"}`;
+}
+
+function verdictInputs(doc: any): string | undefined {
+  if (doc.suite) return `suite ${doc.suite.id ?? ""} (hash ${String(doc.suite.hash ?? "").slice(0, 12)})`;
+  if (doc.contract) return `contract ${doc.contract.id} (hash ${String(doc.contract.hash ?? "").slice(0, 12)})`;
+  return undefined;
+}
+
+function buildVerdictChainItem(
+  cat: ChainCategory,
+  doc: any,
+  ctx: ChainItemContext,
+  sha: string | undefined,
+  ts: string | undefined,
+): { item: ChainItem; blockingReason?: string } {
+  const { status, blocking } = statusFromVerdict(doc.verdict);
+  const reasonText = verdictReasonText(doc);
+  const item: ChainItem = {
+    id: cat.id,
+    category: cat.category,
+    status,
+    timestamp: ts,
+    commitSha: sha,
+    command: doc.command ?? doc.verification?.command,
+    inputs: verdictInputs(doc),
+    outputs: doc.verdict,
+    evidenceRef: ctx.relRef,
+    digest: ctx.digest,
+    reason: `${cat.label}: ${doc.verdict ?? "unknown"} — ${reasonText.slice(0, 300)}`,
+  };
+  const blockingReason = blocking ? `${cat.label}: ${doc.verdict} — ${reasonText.slice(0, 200)}` : undefined;
+  return { item, blockingReason };
+}
+
+function buildCategoryChainItem(
+  cat: ChainCategory,
+  doc: any,
+  ctx: ChainItemContext,
+): { item: ChainItem; blockingReason?: string } {
+  if (cat.id === "tests" || cat.id === "security") return { item: buildScanChainItem(cat, doc, ctx) };
+  if (cat.id === "pen") return { item: buildPenChainItem(cat, doc, ctx) };
+  if (cat.id === "integrity") {
+    const built = buildIntegrityChainItem(cat, doc, ctx);
+    return { item: built.item, blockingReason: built.failReason };
+  }
+  return buildVerdictChainItem(cat, doc, ctx, pickSha(doc), doc.timestamp);
+}
+
+function markStalePassItems(repoAbs: string, items: ChainItem[]): void {
   const currentCandidate = captureCandidate(repoAbs);
   for (const item of items) {
     if (item.status !== "PASS") continue;
@@ -289,11 +311,15 @@ export function buildEvidenceChain(repo: string): EvidenceChain {
     try {
       const doc = JSON.parse(fs.readFileSync(path.join(repoAbs, item.evidenceRef), "utf8").replace(/^\uFEFF/, ""));
       if (checkEvidence(doc).status === "verified") stale = candidateMismatch(repoAbs, doc, currentCandidate);
-    } catch {}
+    } catch {
+      /* unreadable or malformed evidence keeps the stale mark set above */
+    }
     if (stale) { item.status = "UNPROVEN"; item.reason = stale; }
   }
+}
 
-  const summary = {
+function summarizeChainItems(items: ChainItem[], pitstop: string): EvidenceChain["summary"] {
+  return {
     total: items.length,
     passed: items.filter((i) => i.status === "PASS").length,
     failed: items.filter((i) => i.status === "FAIL").length,
@@ -306,29 +332,64 @@ export function buildEvidenceChain(repo: string): EvidenceChain {
       : 0,
     integrityViolations: items.filter((i) => i.category === "INTEGRITY" && (i.status === "TAMPERED" || i.outputs === "CONFIRMED_CHEAT")).length,
   };
+}
 
+function determineChainVerdict(
+  items: ChainItem[],
+  summary: EvidenceChain["summary"],
+  reasons: string[],
+): ChainVerdict {
   const blocking = items.filter((i) => i.status === "FAIL" || i.status === "TAMPERED");
   const strongPass = items.some(
     (i) => i.status === "PASS" && ["BASELINE", "ACCEPTANCE", "HOLDOUT"].includes(i.category),
   );
-  let verdict: ChainVerdict;
   if (blocking.length > 0) {
-    verdict = "BLOCKED";
     if (reasons.length === 0) {
       for (const b of blocking) reasons.push(`${b.category}: ${b.reason}`);
     }
-  } else if (strongPass && summary.unproven === 0) {
-    verdict = "VERIFIED";
+    return "BLOCKED";
+  }
+  if (strongPass && summary.unproven === 0) {
     reasons.push("a strong verification (baseline/acceptance/holdout) passed and nothing is unproven or failing");
+    return "VERIFIED";
+  }
+  if (!strongPass) {
+    reasons.push("no strong verification (baseline-aware, acceptance, or holdout) has passed yet — run `pitstop baseline-verify`, `pitstop acceptance-verify`, or `pitstop holdout-verify` for a strong verdict");
   } else {
-    verdict = "UNPROVEN";
-    if (!strongPass) {
-      reasons.push("no strong verification (baseline-aware, acceptance, or holdout) has passed yet — run `pitstop baseline-verify`, `pitstop acceptance-verify`, or `pitstop holdout-verify` for a strong verdict");
-    } else {
-      reasons.push("unproven checks remain — their results cannot be trusted as pass or fail");
+    reasons.push("unproven checks remain — their results cannot be trusted as pass or fail");
+  }
+  return "UNPROVEN";
+}
+
+/** Build the chain from the REAL evidence documents in <repo>/.pitstop. */
+export function buildEvidenceChain(repo: string): EvidenceChain {
+  const repoAbs = path.resolve(repo);
+  const pitstop = path.join(repoAbs, ".pitstop");
+  const items: ChainItem[] = [];
+  const reasons: string[] = [];
+
+  for (const cat of CATEGORIES) {
+    const found = latestDoc(pitstop, cat.prefix, cat.exclude);
+    if (!found) {
+      items.push(notConfiguredChainItem(cat));
+      continue;
     }
+    const { file, doc, check } = found;
+    const relRef = path.relative(repoAbs, file) || file;
+    const digest = check.digest;
+    if (check.status === "tampered" || !doc) {
+      items.push(tamperedChainItem(cat, relRef, digest, check));
+      reasons.push(`${cat.label} evidence is tampered or malformed (${relRef})`);
+      continue;
+    }
+    const built = buildCategoryChainItem(cat, doc, { relRef, digest });
+    items.push(built.item);
+    if (built.blockingReason) reasons.push(built.blockingReason);
   }
 
+  markStalePassItems(repoAbs, items);
+  const summary = summarizeChainItems(items, pitstop);
+  const verdict = determineChainVerdict(items, summary, reasons);
   return { repo: repoAbs, generatedAt: new Date().toISOString(), items, summary, verdict, reasons };
 }
 
@@ -345,7 +406,7 @@ export function sealEvidenceChain(chain: EvidenceChain): { path: string; evidenc
   fs.mkdirSync(outDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const p = path.join(outDir, `explain-${ts}.json`);
-  const doc = seal(
+  const doc = sealRedacted(
     {
       kind: "openpitstop-evidence-chain",
       repo: chain.repo,
@@ -360,39 +421,65 @@ export function sealEvidenceChain(chain: EvidenceChain): { path: string; evidenc
   return { path: p, evidence: (doc as any).evidence };
 }
 
+function statusMark(status: ChainStatus): string {
+  if (status === "PASS") return "✓";
+  if (status === "FAIL" || status === "TAMPERED") return "✗";
+  if (status === "UNPROVEN") return "?";
+  return "○";
+}
+
+function statusPaint(status: ChainStatus): (text: string) => string {
+  if (status === "PASS") return green;
+  if (status === "FAIL" || status === "TAMPERED") return red;
+  if (status === "UNPROVEN") return yellow;
+  return dim;
+}
+
+function renderExplainItem(item: ChainItem): string {
+  const paint = statusPaint(item.status);
+  const suffix = item.commitSha ? dim(`  @ ${item.commitSha.slice(0, 12)}…`) : "";
+  return `${statusMark(item.status)} ${paint(item.category.padEnd(11))} ${paint(item.status)}${suffix}`;
+}
+
+function pushVerboseExplainItem(lines: string[], item: ChainItem): void {
+  if (item.command) lines.push(`    ${dim("command:")} ${item.command}`);
+  if (item.inputs) lines.push(`    ${dim("inputs:")} ${item.inputs}`);
+  if (item.outputs) lines.push(`    ${dim("outputs:")} ${item.outputs}`);
+  if (item.timestamp) lines.push(`    ${dim("at:")} ${item.timestamp}`);
+  lines.push(`    ${dim("evidence:")} ${item.evidenceRef}${item.digest ? dim(` (digest ${item.digest.slice(0, 12)}…)`) : ""}`);
+  lines.push(`    ${dim("why:")} ${item.reason}`);
+}
+
+function evidenceSummaryLine(summary: EvidenceChain["summary"]): string {
+  const failed = summary.failed ? red(`${summary.failed} failed`) : `${summary.failed} failed`;
+  return `${chalkBold("Evidence:")} ${summary.total} items · ` +
+    `${green(`${summary.passed} passed`)} · ` +
+    `${failed} · ` +
+    `${summary.unproven} unproven · ${summary.skipped} skipped · ${summary.notConfigured} not configured · ` +
+    `${summary.tampered} tampered · ${summary.regressions} regressions · ${summary.integrityViolations} integrity violations`;
+}
+
+function verdictPaint(verdict: ChainVerdict): (text: string) => string {
+  if (verdict === "VERIFIED") return green;
+  if (verdict === "BLOCKED") return red;
+  return yellow;
+}
+
 /** Human-readable explanation (the `pitstop explain` output). */
 export function renderExplain(chain: EvidenceChain, verbose = false): string {
   const L: string[] = [];
   L.push(`${chalkBold("OPENPITSTOP VERDICT")}`);
   L.push("");
   for (const i of chain.items) {
-    const mark =
-      i.status === "PASS" ? "✓" : i.status === "FAIL" ? "✗" : i.status === "TAMPERED" ? "✗" : i.status === "UNPROVEN" ? "?" : "○";
-    const paint =
-      i.status === "PASS" ? green : i.status === "FAIL" || i.status === "TAMPERED" ? red : i.status === "UNPROVEN" ? yellow : dim;
-    L.push(`${mark} ${paint(i.category.padEnd(11))} ${paint(i.status)}${i.commitSha ? dim(`  @ ${i.commitSha.slice(0, 12)}…`) : ""}`);
-    if (verbose) {
-      if (i.command) L.push(`    ${dim("command:")} ${i.command}`);
-      if (i.inputs) L.push(`    ${dim("inputs:")} ${i.inputs}`);
-      if (i.outputs) L.push(`    ${dim("outputs:")} ${i.outputs}`);
-      if (i.timestamp) L.push(`    ${dim("at:")} ${i.timestamp}`);
-      L.push(`    ${dim("evidence:")} ${i.evidenceRef}${i.digest ? dim(` (digest ${i.digest.slice(0, 12)}…)`) : ""}`);
-      L.push(`    ${dim("why:")} ${i.reason}`);
-    }
+    L.push(renderExplainItem(i));
+    if (verbose) pushVerboseExplainItem(L, i);
   }
   L.push("");
-  L.push(
-    `${chalkBold("Evidence:")} ${chain.summary.total} items · ` +
-      `${green(`${chain.summary.passed} passed`)} · ` +
-      `${chain.summary.failed ? red(`${chain.summary.failed} failed`) : `${chain.summary.failed} failed`} · ` +
-      `${chain.summary.unproven} unproven · ${chain.summary.skipped} skipped · ${chain.summary.notConfigured} not configured · ` +
-      `${chain.summary.tampered} tampered · ${chain.summary.regressions} regressions · ${chain.summary.integrityViolations} integrity violations`,
-  );
+  L.push(evidenceSummaryLine(chain.summary));
   L.push("");
   L.push(chalkBold("VERDICT"));
   L.push("━".repeat(34));
-  const vColor = chain.verdict === "VERIFIED" ? green : chain.verdict === "BLOCKED" ? red : yellow;
-  L.push(vColor(chalkBold(chain.verdict)));
+  L.push(verdictPaint(chain.verdict)(chalkBold(chain.verdict)));
   L.push("━".repeat(34));
   L.push("");
   L.push(`${chalkBold("Why:")}`);
@@ -400,7 +487,7 @@ export function renderExplain(chain: EvidenceChain, verbose = false): string {
   if (chain.verdict === "UNPROVEN" && chain.summary.notConfigured > 0) {
     L.push(dim(`· ${chain.summary.notConfigured} check(s) have never been run — they are listed above as NOT_CONFIGURED, not as passes`));
   }
-  return L.join("\n");
+  return redactText(L.join("\n"));
 }
 
 /* tiny chalk-free color helpers so chain.ts stays dependency-light in tests */

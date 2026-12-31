@@ -79,21 +79,92 @@ function asStringList(value: unknown, file: string, key: string): string[] {
   return value.map((entry) => asString(entry, file, key));
 }
 
-/** Validate one scenario.json; every rejection names the file and the exact field. */
-export function loadScenario(dir: string): Scenario {
-  const file = path.join(dir, "scenario.json");
+function readScenarioJson(file: string): Record<string, unknown> {
   if (!fs.existsSync(file)) fail(file, "missing scenario.json");
-
-  let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>;
+    return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>;
   } catch (error) {
     fail(file, `invalid JSON: ${(error as Error).message}`);
   }
+}
 
+function validateAllowedScenarioKeys(raw: Record<string, unknown>, file: string): void {
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_KEYS.has(key)) fail(file, `unknown key "${key}"`);
   }
+}
+
+function parseScenarioChecks(value: unknown, file: string): BenchCheck[] {
+  const checks = value === undefined ? ["security"] : asStringList(value, file, "checks");
+  for (const check of checks) {
+    if (!BENCH_CHECKS.includes(check as BenchCheck)) fail(file, `unknown check "${check}" (known: ${BENCH_CHECKS.join(", ")})`);
+  }
+  return checks as BenchCheck[];
+}
+
+function parseExpectedFinding(entry: unknown, file: string): ExpectedFinding {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(file, `"expect.findings" entries must be objects`);
+  const item = entry as Record<string, unknown>;
+  for (const key of Object.keys(item)) {
+    if (key !== "category" && key !== "file") fail(file, `unknown key "expect.findings[].${key}"`);
+  }
+  const finding: ExpectedFinding = { category: asString(item.category, file, "expect.findings[].category") };
+  if (item.file !== undefined) finding.file = asString(item.file, file, "expect.findings[].file").replace(/\\/g, "/");
+  return finding;
+}
+
+function parseScenarioExpectation(expectRaw: unknown, file: string): ScenarioExpectation {
+  if (!expectRaw || typeof expectRaw !== "object" || Array.isArray(expectRaw)) fail(file, `"expect" must be an object`);
+  const expectObject = expectRaw as Record<string, unknown>;
+  for (const key of Object.keys(expectObject)) {
+    if (key !== "findings" && key !== "forbid") fail(file, `unknown key "expect.${key}"`);
+  }
+  const findings = Array.isArray(expectObject.findings)
+    ? (expectObject.findings as unknown[]).map((entry) => parseExpectedFinding(entry, file))
+    : undefined;
+  const forbid = expectObject.forbid === undefined ? undefined : asStringList(expectObject.forbid, file, "expect.forbid");
+  if (findings && forbid) fail(file, `"expect" takes either findings or forbid, not both`);
+  return { findings, forbid };
+}
+
+function validateRequiredExpectation(
+  file: string,
+  kind: BenchKind,
+  expect: ScenarioExpectation,
+): void {
+  const { findings, forbid } = expect;
+  if (kind === "vulnerable" && !findings?.length) fail(file, `a vulnerable scenario must declare "expect.findings"`);
+  if (kind === "known-miss" && !findings?.length) fail(file, `a known-miss scenario must declare "expect.findings"`);
+  if (kind === "benign" && !forbid?.length) fail(file, `a benign scenario must declare "expect.forbid"`);
+  if (kind === "known-false-positive" && !forbid?.length) fail(file, `a known-false-positive scenario must declare "expect.forbid"`);
+}
+
+function validateForbiddenExpectation(
+  file: string,
+  kind: BenchKind,
+  expect: ScenarioExpectation,
+): void {
+  const { findings, forbid } = expect;
+  if (kind === "fixed" && (findings || forbid)) {
+    fail(file, `a fixed scenario derives its expectation from "pairOf" and declares nothing in "expect"`);
+  }
+  if ((kind === "unsupported" || kind === "broken") && (findings || forbid)) {
+    fail(file, `"${kind}" scenarios do not declare findings or forbid — there is nothing to expect from an uncovered check`);
+  }
+}
+
+function parsePairOf(value: unknown, file: string, kind: BenchKind): string | undefined {
+  const pairOf = value === undefined ? undefined : asString(value, file, "pairOf");
+  if (kind === "fixed" && !pairOf) fail(file, `a fixed scenario must name "pairOf"`);
+  if (kind !== "fixed" && pairOf) fail(file, `"pairOf" is only valid on a fixed scenario`);
+  return pairOf;
+}
+
+/** Validate one scenario.json; every rejection names the file and the exact field. */
+export function loadScenario(dir: string): Scenario {
+  const file = path.join(dir, "scenario.json");
+  const raw = readScenarioJson(file);
+  validateAllowedScenarioKeys(raw, file);
 
   const id = asString(raw.id, file, "id");
   if (id !== path.basename(dir)) fail(file, `"id" must match the directory name ("${path.basename(dir)}")`);
@@ -101,53 +172,16 @@ export function loadScenario(dir: string): Scenario {
   const kind = asString(raw.kind, file, "kind") as BenchKind;
   if (!KINDS.includes(kind)) fail(file, `"kind" must be one of ${KINDS.join(", ")}`);
   const stack = asString(raw.stack, file, "stack");
-
-  const checks = raw.checks === undefined ? ["security"] : asStringList(raw.checks, file, "checks");
-  for (const check of checks) {
-    if (!BENCH_CHECKS.includes(check as BenchCheck)) fail(file, `unknown check "${check}" (known: ${BENCH_CHECKS.join(", ")})`);
-  }
-
-  const expectRaw = raw.expect;
-  if (!expectRaw || typeof expectRaw !== "object" || Array.isArray(expectRaw)) fail(file, `"expect" must be an object`);
-  const expectObject = expectRaw as Record<string, unknown>;
-  for (const key of Object.keys(expectObject)) {
-    if (key !== "findings" && key !== "forbid") fail(file, `unknown key "expect.${key}"`);
-  }
-  const findings = Array.isArray(expectObject.findings)
-    ? (expectObject.findings as unknown[]).map((entry) => {
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) fail(file, `"expect.findings" entries must be objects`);
-        const item = entry as Record<string, unknown>;
-        for (const key of Object.keys(item)) {
-          if (key !== "category" && key !== "file") fail(file, `unknown key "expect.findings[].${key}"`);
-        }
-        const finding: ExpectedFinding = { category: asString(item.category, file, "expect.findings[].category") };
-        if (item.file !== undefined) finding.file = asString(item.file, file, "expect.findings[].file").replace(/\\/g, "/");
-        return finding;
-      })
-    : undefined;
-  const forbid = expectObject.forbid === undefined ? undefined : asStringList(expectObject.forbid, file, "expect.forbid");
-  if (findings && forbid) fail(file, `"expect" takes either findings or forbid, not both`);
-
-  if (kind === "vulnerable" && !findings?.length) fail(file, `a vulnerable scenario must declare "expect.findings"`);
-  if (kind === "known-miss" && !findings?.length) fail(file, `a known-miss scenario must declare "expect.findings"`);
-  if (kind === "benign" && !forbid?.length) fail(file, `a benign scenario must declare "expect.forbid"`);
-  if (kind === "known-false-positive" && !forbid?.length) fail(file, `a known-false-positive scenario must declare "expect.forbid"`);
-  if (kind === "fixed" && (findings || forbid)) {
-    fail(file, `a fixed scenario derives its expectation from "pairOf" and declares nothing in "expect"`);
-  }
-  if ((kind === "unsupported" || kind === "broken") && (findings || forbid)) {
-    fail(file, `"${kind}" scenarios do not declare findings or forbid — there is nothing to expect from an uncovered check`);
-  }
-
-  const pairOf = raw.pairOf === undefined ? undefined : asString(raw.pairOf, file, "pairOf");
-  if (kind === "fixed" && !pairOf) fail(file, `a fixed scenario must name "pairOf"`);
-  if (kind !== "fixed" && pairOf) fail(file, `"pairOf" is only valid on a fixed scenario`);
-
+  const checks = parseScenarioChecks(raw.checks, file);
+  const expect = parseScenarioExpectation(raw.expect, file);
+  validateRequiredExpectation(file, kind, expect);
+  validateForbiddenExpectation(file, kind, expect);
+  const pairOf = parsePairOf(raw.pairOf, file, kind);
   const note = raw.note === undefined ? undefined : asString(raw.note, file, "note");
   const repo = path.join(dir, "repo");
   if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) fail(file, `missing fixture repository directory "repo/"`);
 
-  return { id, title, kind, stack, checks: checks as BenchCheck[], expect: { findings, forbid }, pairOf, note, repo, file };
+  return { id, title, kind, stack, checks, expect, pairOf, note, repo, file };
 }
 
 /**

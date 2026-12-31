@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "suppressions": [
+    {
+      "id": "sup-verify-seal-duplicate",
+      "findingId": "devex-a3b7dcca",
+      "fingerprint": "devex-a3b7dcca",
+      "kind": "false-positive",
+      "reason": "Both wrappers delegate to sealResultDocument; only their result-specific evidence fields differ.",
+      "createdAt": "2026-12-23T00:00:00.000Z"
+    },
+    {
+      "id": "sup-demo-repo-duplicate-function",
+      "rule": "duplicate-function",
+      "path": "demo-repo/**",
+      "kind": "false-positive",
+      "reason": "Intentional duplicated block in the demo-repo defect fixture; it exists to test duplicate detection.",
+      "createdAt": "2026-12-23T00:00:00.000Z"
+    },
+    {
+      "id": "sup-demo-duplicate-function",
+      "rule": "duplicate-function",
+      "path": "demo/**",
+      "kind": "false-positive",
+      "reason": "Intentional near-identical request helpers in the fixed/broken demo apps; they exist to compare the pair.",
+      "createdAt": "2026-12-23T00:00:00.000Z"
+    },
+    {
+      "id": "sup-bench-duplicate-function",
+      "rule": "duplicate-function",
+      "path": "bench/**",
+      "kind": "false-positive",
+      "reason": "Intentional near-identical fixtures under bench/; they exist to exercise duplicate detection.",
+      "createdAt": "2026-12-23T00:00:00.000Z"
+    },
+    {
+      "id": "sup-bench-code",
+      "rule": "code",
+      "path": "bench/**",
+      "kind": "false-positive",
+      "reason": "Intentional vulnerable or benchmark fixture under bench/; these files exist to test detection, not to ship.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-demo-repo-code",
+      "rule": "code",
+      "path": "demo-repo/**",
+      "kind": "false-positive",
+      "reason": "Intentional vulnerable or benchmark fixture under demo-repo/; these files exist to test detection, not to ship.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-demo-code",
+      "rule": "code",
+      "path": "demo/**",
+      "kind": "false-positive",
+      "reason": "Intentional vulnerable or benchmark fixture under demo/; these files exist to test detection, not to ship.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-test-code",
+      "rule": "code",
+      "path": "test/**",
+      "kind": "false-positive",
+      "reason": "Intentional vulnerable or benchmark fixture under test/; these files exist to test detection, not to ship.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-demo-repo-circular",
+      "rule": "circular",
+      "path": "demo-repo/**",
+      "kind": "false-positive",
+      "reason": "Dependency cycles inside demo-repo/ are deliberate test fixtures.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-demo-circular",
+      "rule": "circular",
+      "path": "demo/**",
+      "kind": "false-positive",
+      "reason": "Dependency cycles inside demo/ are deliberate test fixtures.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-bench-circular",
+      "rule": "circular",
+      "path": "bench/**",
+      "kind": "false-positive",
+      "reason": "Dependency cycles inside bench/ are deliberate test fixtures.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-test-race-condition",
+      "rule": "race-condition",
+      "path": "test/**",
+      "kind": "false-positive",
+      "reason": "Intentional race-condition fixture under test/.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-demo-repo-generators-race-condition",
+      "rule": "race-condition",
+      "path": "demo-repo-generators/**",
+      "kind": "false-positive",
+      "reason": "Intentional race-condition fixture under demo-repo-generators/.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-src-pen-dynamic-ts-853",
+      "findingId": "security-c6e2214f",
+      "fingerprint": "49b4904be8d5f940a7482e62fdcaa439fc7363b3111df320650850de1be262af",
+      "kind": "false-positive",
+      "reason": "Penetration payload text sent to the target as a probe; PitStop does not execute it.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-src-sandbox-proxy-ts-200",
+      "findingId": "security-0c43643c",
+      "fingerprint": "c873c497ae1201567b5aec2962de3539e05f3c29503bb92ebd2fb5152a0f3e99",
+      "kind": "accepted-risk",
+      "reason": "Recording proxy intentionally forwards loopback requests to the app under test inside the sandbox.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-src-analyzers-securitystatic-ts-383",
+      "findingId": "security-63cafef5",
+      "fingerprint": "b52eb7b773d451fb625786cf376cbe458dab2160bd3fa1c3cafd64ed02c1bd5e",
+      "kind": "false-positive",
+      "reason": "The analyzer's own rule pattern, not runtime request-handling code.",
+      "createdAt": "2026-12-07T10:06:14.604Z"
+    },
+    {
+      "id": "sup-openpitstop-hook-sheet",
+      "findingId": "security-ec4b5158",
+      "fingerprint": "613304cc93361e06fe49ec053969242223bf25f7d1c7a8ed36711a4f7b752a9f",
+      "kind": "false-positive",
+      "reason": "ffmpeg runs via execFileSync with an argv array; the interpolated value is a video-filter expression, not a shell command.",
+      "createdAt": "2026-12-23T00:00:00.000Z"
+    }
+  ]
+}

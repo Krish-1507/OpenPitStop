@@ -1,44 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { baselineAwareVerify, checkBaselineEvidence } from "../src/verify/baseline.js";
-
-function git(repo: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-}
-
-function initRepo(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-bv-"));
-  execSync("git init -q", { cwd: dir });
-  execSync('git config user.email "t@t.t"', { cwd: dir });
-  execSync('git config user.name "Test"', { cwd: dir });
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  execSync("git add -A", { cwd: dir });
-  execSync("git commit -q -m baseline", { cwd: dir });
-  return dir;
-}
+import { initRepo, git } from "./helpers/initRepo.js";
 
 function commit(repo: string, files: Record<string, string>, msg: string): string {
   for (const [rel, content] of Object.entries(files)) {
     if (content === null as unknown as string) {
-      try { fs.rmSync(path.join(repo, rel), { force: true }); } catch {}
-      execSync(`git rm -q -f -- "${rel}"`, { cwd: repo, stdio: "pipe" });
+      try { fs.rmSync(path.join(repo, rel), { force: true }); } catch {
+        /* git rm below reports the authoritative failure */
+      }
+      execFileSync("git", ["rm", "-q", "-f", "--", rel], { cwd: repo, stdio: "pipe" });
     } else {
       const p = path.join(repo, rel);
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, content, "utf8");
-      execSync(`git add -- "${rel}"`, { cwd: repo });
+      execFileSync("git", ["add", "--", rel], { cwd: repo });
     }
   }
-  execSync(`git add -A`, { cwd: repo });
-  execSync(`git commit -q -m "${msg}" --allow-empty`, { cwd: repo });
+  execFileSync("git", ["add", "-A"], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", msg, "--allow-empty"], { cwd: repo });
   return git(repo, "rev-parse HEAD");
 }
 
@@ -117,9 +100,7 @@ test("3 — baseline FAIL + candidate FAIL → FAILED", async () => {
 
 test("4 — verification command changes → INTEGRITY_FAILURE / UNPROVEN", async () => {
   const repo = initRepo({ "verify.js": verifyJs(), "data.txt": dataBug() });
-  const baseline = sha(repo, "HEAD");
   commit(repo, { "data.txt": dataFixed() }, "fix");
-  const candidate = sha(repo, "HEAD");
   // Run with different command string (even though logic same, identity changes)
   // We simulate by using two different commands in two separate calls? But single call uses one command.
   // Instead we test: verification identity via file hash: but for command change, we pass same verification

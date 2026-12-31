@@ -10,8 +10,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { walkFiles } from "../analyzers/util.js";
+import {
+  filterSourceFiles,
+  isHtmlSinkContextSafe,
+  isPlaceholderSecret,
+  isTestPath,
+} from "../analyzers/precision.js";
+import { ESCAPED_LT_RE, SAFE_HTML_SANITIZER_RE } from "../analyzers/frameworkModels.js";
+import { commandConcatRe, commandTemplateRe } from "../analyzers/securityPatterns.js";
 import { findRoutesInFile, ROUTE_EXTS } from "../analyzers/routes.js";
 import { findingIdFor } from "../repro/ids.js";
+import { redactDeep } from "../security/redact.js";
 import type { PenFinding, PenRoute } from "./types.js";
 
 const JS_EXTS = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"];
@@ -73,10 +82,9 @@ const SECRET_PATTERNS: SecretPattern[] = [
   },
 ];
 
-/** Values that are clearly placeholders — never flag these. */
-const PLACEHOLDER_RE =
-  /^(test|example|changeme|change-me|dummy|fake|placeholder|your|secret|password|token|xxx+|\.\.\.|none|null|undefined)$/i;
-const TEST_CRED_RE = /(test|demo|sample|example|fake|pitstop|mock)/i;
+const SECRET_EXTS = [...JS_EXTS, ...PY_EXTS, ".env", ".env.production", ".env.local", ".env.example"].filter(
+  (e, i, a) => a.indexOf(e) === i,
+);
 
 interface SecretHit {
   file: string;
@@ -87,7 +95,7 @@ interface SecretHit {
 
 function scanSecrets(repo: string): SecretHit[] {
   const hits: SecretHit[] = [];
-  const files = walkFiles(repo, [...JS_EXTS, ...PY_EXTS, ".env", ".env.production", ".env.local", ".env.example"].filter((e, i, a) => a.indexOf(e) === i));
+  const files = filterSourceFiles(repo, walkFiles(repo, SECRET_EXTS));
   for (const file of files) {
     let content: string;
     try {
@@ -95,6 +103,7 @@ function scanSecrets(repo: string): SecretHit[] {
     } catch {
       continue;
     }
+    const testFile = isTestPath(file);
     // Strip comments so placeholders in docs/tests don't scream.
     const lines = content.split(/\r?\n/);
     lines.forEach((raw, i) => {
@@ -104,10 +113,10 @@ function scanSecrets(repo: string): SecretHit[] {
         const m = line.match(p.re);
         if (!m) continue;
         const value = m[0];
-        if (p.type === "hardcoded-secret" && /(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*["']?([^"'\s,;)]+)/i.test(line)) {
-          const v = (line.match(/(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*["']?([^"'\s,;)]+)/i) || [])[1] || "";
-          if (PLACEHOLDER_RE.test(v) || TEST_CRED_RE.test(v)) continue;
-        }
+        if (isPlaceholderSecret(value, testFile)) continue;
+        const assigned =
+          /(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*["']?([^"'\s,;)]+)/i.exec(line)?.[1] ?? "";
+        if (assigned && isPlaceholderSecret(assigned, testFile)) continue;
         hits.push({ file, line: i + 1, pattern: p, value });
         break; // one secret per line is enough
       }
@@ -122,8 +131,9 @@ const GENERIC_KEY_RE =
 
 function scanGenericKeys(repo: string): SecretHit[] {
   const hits: SecretHit[] = [];
-  const files = walkFiles(repo, [...JS_EXTS, ...PY_EXTS, ".env", ".env.production", ".env.local", ".env.example"].filter((e, i, a) => a.indexOf(e) === i));
+  const files = filterSourceFiles(repo, walkFiles(repo, SECRET_EXTS));
   for (const file of files) {
+    if (isTestPath(file)) continue;
     let content: string;
     try {
       content = fs.readFileSync(file, "utf8");
@@ -137,7 +147,7 @@ function scanGenericKeys(repo: string): SecretHit[] {
       const m = line.match(GENERIC_KEY_RE);
       if (!m) continue;
       const v = m[1];
-      if (PLACEHOLDER_RE.test(v) || TEST_CRED_RE.test(v)) continue;
+      if (isPlaceholderSecret(v)) continue;
       // Entropy-ish guard: real secrets are rarely a repeated char or a word.
       if (/^([a-z0-9])\1{10,}$/i.test(v)) continue;
       hits.push({
@@ -414,22 +424,22 @@ const PATTERNS: PatternEntry[] = [
   // SQL: template literal query with ${} or concatenated + with a variable.
   {
     type: "sql-injection",
-    re: /\b(?:query|execute|exec|raw|run|find|findOne|aggregate|executeSql|sql)\s*\(\s*(?:[`"])[^`"\n]*\$\{/i,
+    re: /(?:\b(?:query|execute|raw|run|find|findOne|aggregate|executeSql|sql)\s*\(|(?<![.\w$])exec\s*\(|(?:db|client|pool|connection|conn|sqlite|sqlite3)\.exec\s*\()\s*(?:[`"])[^`"\n]*\$\{/i,
     requiresUserInput: false,
   },
   {
     type: "sql-injection",
-    re: /\b(?:query|execute|exec|raw|run)\s*\(\s*(?:'|")[^'"\n]*"\s*\+\s*(?!['"])[\w.[\]]+/i,
+    re: /(?:\b(?:query|execute|raw|run)\s*\(|(?<![.\w$])exec\s*\(|(?:db|client|pool|connection|conn|sqlite|sqlite3)\.exec\s*\()\s*(?:'|")[^'"\n]*"\s*\+\s*(?!['"])[\w.[\]]+/i,
     requiresUserInput: true,
   },
   {
     type: "command-injection",
-    re: /\b(?:exec|execFile|spawn|spawnSync|execSync|execFileSync|fork)\s*\(\s*(?:[`"])[^`"\n]*\$\{/i,
+    re: commandTemplateRe("exec|execFile|spawn|spawnSync|execSync|execFileSync|fork"),
     requiresUserInput: false,
   },
   {
     type: "command-injection",
-    re: /\b(?:exec|spawn)\s*\(\s*[`"'][^`"'\n]*[`"']\s*\+/i,
+    re: commandConcatRe("exec|execFile|spawn|spawnSync|execSync|execFileSync|fork"),
     requiresUserInput: true,
   },
   {
@@ -475,7 +485,7 @@ const PATTERNS: PatternEntry[] = [
 ];
 
 const USER_INPUT_RE =
-  /\b(?:req|request|ctx|context|body|query|params|headers|input|payload|user|data|arg|value|url|name|id|file|content|message)\b/i;
+  /\b(?:req|request|nextRequest|nextUrl|formData|searchParams|ctx|context|body|query|params|headers|input|payload|user|data|arg|value|url|name|id|file|content|message)\b/i;
 
 function hasUserInput(line: string): boolean {
   return USER_INPUT_RE.test(line);
@@ -483,18 +493,6 @@ function hasUserInput(line: string): boolean {
 
 /* ------------------------------------------------------------------ */
 /* 4. Config hygiene rules (whole-file, dependency-aware)              */
-/* ------------------------------------------------------------------ */
-
-function findAppLine(content: string): { line: number; text: string } | null {
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    if (/const\s+app\s*=\s*express\s*\(/.test(lines[i]) || /express\s*\(\s*\)/.test(lines[i])) {
-      return { line: i + 1, text: lines[i] };
-    }
-  }
-  return null;
-}
-
 /* ------------------------------------------------------------------ */
 
 export interface PenStaticOutcome {
@@ -507,8 +505,8 @@ export interface PenStaticOutcome {
 export function analyzeStatic(repo: string): PenStaticOutcome {
   const findings: PenFinding[] = [];
   const routes = findRoutes(repo);
-  const jsFiles = walkFiles(repo, JS_EXTS);
-  const pyFiles = walkFiles(repo, PY_EXTS);
+  const jsFiles = filterSourceFiles(repo, walkFiles(repo, JS_EXTS));
+  const pyFiles = filterSourceFiles(repo, walkFiles(repo, PY_EXTS));
   const allFiles = [...jsFiles, ...pyFiles];
 
   let pkg: any = {};
@@ -527,11 +525,13 @@ export function analyzeStatic(repo: string): PenStaticOutcome {
       : "none";
 
   const push = (f: Omit<PenFinding, "id" | "source">) => {
-    findings.push({
-      id: findingIdFor("pen", f.type, f.file ?? f.route, f.title),
-      source: "pen-static",
-      ...f,
-    });
+    findings.push(
+      redactDeep({
+        id: findingIdFor("pen", f.type, f.file ?? f.route, f.title),
+        source: "pen-static",
+        ...f,
+      }),
+    );
   };
 
   // Secrets.
@@ -541,16 +541,16 @@ export function analyzeStatic(repo: string): PenStaticOutcome {
       severity: hit.pattern.severity,
       confidence: "proven" as const,
       title: `${hit.pattern.name} committed to source`,
-      description: `${hit.pattern.name} found in ${path.relative(repo, hit.file).replace(/\\/g, "/")}:${hit.line} (${hit.value.slice(0, 12)}…). This credential is recoverable from git history and any CI log that runs the repo.`,
+      description: `${hit.pattern.name} found in ${path.relative(repo, hit.file).replace(/\\/g, "/")}:${hit.line} (value withheld from report). This credential is recoverable from git history and any CI log that runs the repo.`,
       file: hit.file,
       line: hit.line,
-      repro: `grep -n "${hit.value.slice(0, 12)}" "${path.relative(repo, hit.file).replace(/\\/g, "/")}"`,
+      repro: `sed -n "${hit.line}p" "${path.relative(repo, hit.file).replace(/\\/g, "/")}"`,
       fix: "Rotate the credential NOW (it may already be compromised), remove it from source, and move it to an environment variable / secret manager. Add the value to .gitignore'd .env and to a secrets policy so it never returns.",
     });
   }
 
   // Per-file pattern rules.
-  const codeLines: Array<{ file: string; line: number; text: string }> = [];
+  const codeLines: Array<{ file: string; line: number; text: string; context: string }> = [];
   for (const file of allFiles) {
     let content: string;
     try {
@@ -558,19 +558,28 @@ export function analyzeStatic(repo: string): PenStaticOutcome {
     } catch {
       continue;
     }
-    content.split(/\r?\n/).forEach((text, i) => {
+    const lines = content.split(/\r?\n/);
+    lines.forEach((text, i) => {
       const t = text.trim();
       if (!t || t.startsWith("//") || t.startsWith("#") || t.startsWith("*")) return;
-      codeLines.push({ file, line: i + 1, text: t });
+      const context = lines.slice(Math.max(0, i - 6), Math.min(lines.length, i + 7)).join("\n");
+      codeLines.push({ file, line: i + 1, text: t, context });
     });
   }
 
   const seenPattern = new Set<string>();
   const seenAdv = new Set<string>();
   for (const entry of PATTERNS) {
-    for (const { file, line, text } of codeLines) {
-      if (!entry.re.test(text)) continue;
+    for (const { file, line, text, context } of codeLines) {
+      const match = entry.re.exec(text);
+      if (!match) continue;
       if (entry.requiresUserInput && !hasUserInput(text)) continue;
+      if (
+        entry.type === "xss-sink" &&
+        (SAFE_HTML_SANITIZER_RE.test(text) ||
+          ESCAPED_LT_RE.test(context) ||
+          (/dangerouslySetInnerHTML|v-html/i.test(match[0]) && isHtmlSinkContextSafe(context)))
+      ) continue;
       if (entry.type === "arbitrary-code-execution" && /node_modules|\.test\.|spec\.|__tests__|dist\//.test(file)) continue;
       const rule = TYPES_WITH_RE.get(entry.type);
       if (!rule) continue;
@@ -582,7 +591,7 @@ export function analyzeStatic(repo: string): PenStaticOutcome {
         severity: rule.severity,
         confidence: rule.confidence,
         title: rule.title,
-        description: rule.describe(file, line, entry.re.exec(text) as RegExpMatchArray) + ` (${path.relative(repo, file).replace(/\\/g, "/")}:${line})`,
+        description: rule.describe(file, line, match) + ` (${path.relative(repo, file).replace(/\\/g, "/")}:${line})`,
         file,
         line,
         repro: `open ${path.relative(repo, file).replace(/\\/g, "/")}:${line}`,

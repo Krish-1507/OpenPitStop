@@ -6,16 +6,12 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { createMcpHandler, type McpTool } from "../src/mcp/protocol.js";
 import { mcpTools } from "../src/mcp/tools.js";
+import { putFile as put } from "./helpers/initRepo.js";
 
 const FIXTURE_SRC = path.resolve("bench/scenarios/sql-injection-concat/repo");
 
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-mcp-"));
-}
-
-function put(file: string, body: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, body, "utf8");
 }
 
 /** Send one JSON-RPC line and parse the response (or null for notifications). */

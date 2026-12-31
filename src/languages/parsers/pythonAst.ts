@@ -1,6 +1,6 @@
 import path from "node:path";
 import { safeExec, safeExecAsync } from "../../analyzers/util.js";
-import type { LanguageParser, SourceDependency, SourceStructure, SourceSymbol } from "../types.js";
+import type { LanguageParser, SourceDependency, SourceSymbol } from "../types.js";
 
 /**
  * Uses the repository's Python interpreter only as a parser. No project code is
@@ -44,20 +44,13 @@ for node in ast.walk(tree):
 print(json.dumps({"symbols": symbols[:400], "dependencies": dependencies[:400], "routes": routes[:200]}))
 `;
 
-let pythonCache: string | null | undefined;
-
 /** Probe the interpreter; a Windows Store alias exists but cannot run code. */
 function pythonBinary(): string | null {
-  if (pythonCache !== undefined) return pythonCache;
   const candidates = [process.env.PITSTOP_PYTHON?.trim(), "python3", "python"].filter(Boolean) as string[];
   for (const candidate of candidates) {
     const probe = safeExec(candidate, ["-c", "import json, sys"], process.cwd(), 5000);
-    if (probe.code === 0) {
-      pythonCache = candidate;
-      return candidate;
-    }
+    if (probe.code === 0) return candidate;
   }
-  pythonCache = null;
   return null;
 }
 

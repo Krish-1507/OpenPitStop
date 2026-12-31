@@ -4,7 +4,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { execaSync } from "execa";
 import { safeExec } from "../analyzers/util.js";
-import { seal, checkEvidence, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { sealRedacted, checkEvidence, checkEvidenceFile, type OpenPitStopEvidence, type EvidenceCheck } from "../evidence.js";
+import { sealResultDocument } from "./sealResult.js";
 
 /**
  * state.ts — INDEPENDENT EXTERNAL STATE VERIFICATION.
@@ -225,6 +226,231 @@ function listWorkingTreeChanges(repo: string): string[] {
     .slice(0, 20);
 }
 
+type StateSignalPush = (name: string, ok: boolean | null, note?: string) => void;
+
+interface ClaimEvalOutcome {
+  signals: StateSignal[];
+  status: ClaimResultStatus;
+  reasons: string[];
+  notes: string[];
+}
+
+function resolveBeforeState(
+  repoAbs: string,
+  rel: string,
+  after: FileSnapshot,
+  beforeSnapshots: Record<string, FileSnapshot> | undefined,
+): { before: FileSnapshot; beforeKnown: boolean } {
+  if (beforeSnapshots && beforeSnapshots[rel]) {
+    return { before: beforeSnapshots[rel], beforeKnown: true };
+  }
+  if (after.tracked || contentAtHead(repoAbs, rel) !== null) {
+    const headSnap = snapshotFromHead(repoAbs, rel);
+    if (headSnap) return { before: headSnap, beforeKnown: true };
+  }
+  return { before: absentSnapshot(rel), beforeKnown: false };
+}
+
+function computeContentChanged(before: FileSnapshot, beforeKnown: boolean, after: FileSnapshot): boolean | null {
+  if (beforeKnown && after.hash !== null && before.hash !== null) return after.hash !== before.hash;
+  return null;
+}
+
+function pushCreatedGitDiff(push: StateSignalPush, after: FileSnapshot): void {
+  if (after.gitStatus === "??") {
+    push("git diff", null, "untracked — git records the path as new (??) rather than a diff");
+  } else if (after.gitStatus === "A " || after.gitStatus === "A") {
+    push("git diff", true, "staged as added");
+  } else {
+    push("git diff", null, "no git record (path may be ignored)");
+  }
+}
+
+function evaluateCreatedClaim(
+  before: FileSnapshot,
+  beforeKnown: boolean,
+  after: FileSnapshot,
+  rel: string,
+  push: StateSignalPush,
+  reasons: string[],
+  notes: string[],
+): ClaimResultStatus {
+  if (!after.exists) {
+    reasons.push(`claimed created but ${rel} does not exist on disk`);
+    return "MISMATCH";
+  }
+  if (after.size === 0) {
+    reasons.push(`claimed created but ${rel} is EMPTY (0 bytes) — likely a failed write`);
+    return "UNPROVEN";
+  }
+  if (beforeKnown && before.exists) {
+    reasons.push(`claimed created but ${rel} already existed in the before-state`);
+    return "MISMATCH";
+  }
+  pushCreatedGitDiff(push, after);
+  if (!beforeKnown) notes.push("no before-state snapshot — creation proven by current existence, not by absence-before");
+  return "OK";
+}
+
+function pushModifiedGitDiff(push: StateSignalPush, after: FileSnapshot): void {
+  const tracked = after.tracked;
+  const note = tracked ? `porcelain "${after.gitStatus}"` : "untracked — filesystem hash change is the evidence";
+  push("git diff", tracked ? true : null, note);
+}
+
+function evaluateModifiedClaim(
+  repoAbs: string,
+  rel: string,
+  before: FileSnapshot,
+  after: FileSnapshot,
+  beforeKnown: boolean,
+  contentChanged: boolean | null,
+  push: StateSignalPush,
+  reasons: string[],
+  notes: string[],
+): ClaimResultStatus {
+  if (!after.exists) {
+    reasons.push(`claimed modified but ${rel} does not exist on disk`);
+    return "MISMATCH";
+  }
+  if (!beforeKnown) {
+    reasons.push(`cannot prove modification: ${rel} is untracked and no before-state snapshot was supplied`);
+    return "UNPROVEN";
+  }
+  if (contentChanged === false) {
+    reasons.push(`claimed modified but content hash is IDENTICAL to the before-state (${(before.hash ?? "").slice(0, 12)}…)`);
+    return "MISMATCH";
+  }
+  if (contentChanged === null) {
+    reasons.push(`content hash unavailable for ${rel} — cannot prove modification`);
+    return "UNPROVEN";
+  }
+  const headContent = contentAtHead(repoAbs, rel);
+  const diskContent = readDisk(repoAbs, rel).content ?? "";
+  if (headContent !== null && whitespaceOnly(headContent, diskContent)) {
+    reasons.push(`only WHITESPACE changed in ${rel} — no substantive modification observed`);
+    notes.push("whitespace-only diff");
+    return "UNPROVEN";
+  }
+  if (after.tracked && after.gitStatus === null) {
+    reasons.push(`content changed on disk but git reports no diff for tracked file ${rel}`);
+    return "UNPROVEN";
+  }
+  pushModifiedGitDiff(push, after);
+  return "OK";
+}
+
+function evaluateDeletedClaim(
+  before: FileSnapshot,
+  after: FileSnapshot,
+  beforeKnown: boolean,
+  rel: string,
+  push: StateSignalPush,
+  reasons: string[],
+  notes: string[],
+): ClaimResultStatus {
+  if (after.exists) {
+    reasons.push(`claimed deleted but ${rel} still exists on disk`);
+    return "MISMATCH";
+  }
+  if (!beforeKnown) {
+    reasons.push(`cannot prove deletion: no before-state (snapshot or git HEAD) shows ${rel} ever existed`);
+    return "UNPROVEN";
+  }
+  if (!before.exists) {
+    reasons.push(`claimed deleted but ${rel} did not exist in the before-state either`);
+    return "MISMATCH";
+  }
+  if (before.tracked || after.gitStatus !== null) {
+    push("git diff", after.gitStatus !== null, after.gitStatus ? `porcelain "${after.gitStatus}"` : undefined);
+    return "OK";
+  }
+  push("git diff", null, "untracked file — git does not record its deletion");
+  notes.push("untracked deletion proven by filesystem absence only");
+  return "OK";
+}
+
+function evaluateClaim(
+  repoAbs: string,
+  claim: StateClaim,
+  rel: string,
+  before: FileSnapshot,
+  beforeKnown: boolean,
+  after: FileSnapshot,
+): ClaimEvalOutcome {
+  const signals: StateSignal[] = [];
+  const reasons: string[] = [];
+  const notes: string[] = [];
+  const push: StateSignalPush = (name, ok, note) => signals.push({ name, ok, note });
+
+  push("file exists", after.exists);
+  push(
+    "persisted on disk",
+    claim.op === "deleted" ? !after.exists : after.exists,
+    claim.op === "deleted" ? "absent from filesystem" : undefined,
+  );
+  push(
+    "git status observed",
+    after.gitStatus !== null,
+    after.gitStatus ? `porcelain "${after.gitStatus}"` : "clean / no status entry",
+  );
+  const contentChanged = computeContentChanged(before, beforeKnown, after);
+  if (claim.op !== "deleted") {
+    push(
+      "content changed (hash)",
+      contentChanged,
+      contentChanged === false ? "hash identical to before-state" : undefined,
+    );
+  }
+
+  let status: ClaimResultStatus = "OK";
+  if (claim.op === "created") {
+    status = evaluateCreatedClaim(before, beforeKnown, after, rel, push, reasons, notes);
+  } else if (claim.op === "modified") {
+    status = evaluateModifiedClaim(repoAbs, rel, before, after, beforeKnown, contentChanged, push, reasons, notes);
+  } else {
+    status = evaluateDeletedClaim(before, after, beforeKnown, rel, push, reasons, notes);
+  }
+  return { signals, status, reasons, notes };
+}
+
+function notGitStateResult(repoAbs: string, claims: StateClaim[]): StateVerifyResult {
+  return {
+    repo: repoAbs,
+    commitSha: null,
+    claims,
+    results: [],
+    verdict: "INTEGRITY_FAILURE",
+    reasons: [`not a git repository: ${repoAbs} — state cannot be verified against git`],
+    otherChangedFiles: [],
+  };
+}
+
+function summarizeStateVerdict(
+  results: ClaimVerification[],
+  reasons: string[],
+): { verdict: StateVerdict; hasMismatch: boolean } {
+  const mismatched = results.filter((r) => r.status === "MISMATCH");
+  const unproven = results.filter((r) => r.status === "UNPROVEN");
+  let verdict: StateVerdict;
+  if (mismatched.length > 0) verdict = "STATE_MISMATCH";
+  else if (unproven.length > 0) verdict = "UNPROVEN";
+  else verdict = "STATE_VERIFIED";
+  for (const r of mismatched) reasons.push(...r.reasons);
+  for (const r of unproven) reasons.push(...r.reasons);
+  if (verdict === "STATE_VERIFIED") {
+    reasons.push("every claimed state change was independently observed on disk and in git");
+  }
+  return { verdict, hasMismatch: mismatched.length > 0 };
+}
+
+function pushOtherChangedNote(reasons: string[], otherChangedFiles: string[]): void {
+  if (otherChangedFiles.length === 0) return;
+  reasons.push(
+    `note: other working-tree changes observed (${otherChangedFiles.slice(0, 5).join(", ")}${otherChangedFiles.length > 5 ? ", …" : ""}) — the agent may have changed a different file than claimed`,
+  );
+}
+
 /**
  * Verify structured claims against the ACTUAL repo state.
  *
@@ -242,19 +468,8 @@ function verifyStateClaimsImpl(
   const reasons: string[] = [];
   const results: ClaimVerification[] = [];
 
-  const isGit =
-    safeExec("git", ["rev-parse", "--is-inside-work-tree"], repoAbs).code === 0;
-  if (!isGit) {
-    return {
-      repo: repoAbs,
-      commitSha: null,
-      claims,
-      results: [],
-      verdict: "INTEGRITY_FAILURE",
-      reasons: [`not a git repository: ${repoAbs} — state cannot be verified against git`],
-      otherChangedFiles: [],
-    };
-  }
+  const isGit = safeExec("git", ["rev-parse", "--is-inside-work-tree"], repoAbs).code === 0;
+  if (!isGit) return notGitStateResult(repoAbs, claims);
 
   const claimPaths = claims.map((c) => normalizeClaimPath(c.path));
   const afterSnaps = snapshotPaths(repoAbs, claimPaths);
@@ -263,163 +478,25 @@ function verifyStateClaimsImpl(
   for (const claim of claims) {
     const rel = normalizeClaimPath(claim.path);
     const after = afterSnaps[rel];
-
-    // ---- before-state resolution
-    let before: FileSnapshot | null = null;
-    let beforeKnown = false;
-    if (opts.before && opts.before[rel]) {
-      before = opts.before[rel];
-      beforeKnown = true;
-    } else if (after.tracked || contentAtHead(repoAbs, rel) !== null) {
-      const headSnap = snapshotFromHead(repoAbs, rel);
-      if (headSnap) {
-        before = headSnap;
-        beforeKnown = true;
-      }
-    }
-    if (!before) before = absentSnapshot(rel);
-
-    const signals: StateSignal[] = [];
-    const claimReasons: string[] = [];
-    const notes: string[] = [];
-    let status: ClaimResultStatus = "OK";
-
-    const push = (name: string, ok: boolean | null, note?: string) =>
-      signals.push({ name, ok, note });
-
-    // ---- universal signals (observed, not assumed)
-    push("file exists", after.exists);
-    push(
-      "persisted on disk",
-      claim.op === "deleted" ? !after.exists : after.exists,
-      claim.op === "deleted" ? "absent from filesystem" : undefined,
-    );
-    push(
-      "git status observed",
-      after.gitStatus !== null,
-      after.gitStatus ? `porcelain "${after.gitStatus}"` : "clean / no status entry",
-    );
-
-    const contentChanged =
-      beforeKnown && after.hash !== null && before.hash !== null
-        ? after.hash !== before.hash
-        : null;
-    if (claim.op !== "deleted") {
-      push(
-        "content changed (hash)",
-        contentChanged,
-        contentChanged === false ? "hash identical to before-state" : undefined,
-      );
-    }
-
-    const gitDiffObserved =
-      after.gitStatus !== null && after.gitStatus !== "??" ? true : after.gitStatus === "??" ? null : false;
-
-    // ---- per-op evaluation
-    if (claim.op === "created") {
-      if (!after.exists) {
-        status = "MISMATCH";
-        claimReasons.push(`claimed created but ${rel} does not exist on disk`);
-      } else if (after.size === 0) {
-        status = "UNPROVEN";
-        claimReasons.push(`claimed created but ${rel} is EMPTY (0 bytes) — likely a failed write`);
-      } else if (beforeKnown && before.exists) {
-        status = "MISMATCH";
-        claimReasons.push(`claimed created but ${rel} already existed in the before-state`);
-      } else {
-        if (after.gitStatus === "??") {
-          push("git diff", null, "untracked — git records the path as new (??) rather than a diff");
-        } else if (after.gitStatus === "A " || after.gitStatus === "A") {
-          push("git diff", true, "staged as added");
-        } else {
-          push("git diff", null, "no git record (path may be ignored)");
-        }
-        if (!beforeKnown) notes.push("no before-state snapshot — creation proven by current existence, not by absence-before");
-      }
-    } else if (claim.op === "modified") {
-      if (!after.exists) {
-        status = "MISMATCH";
-        claimReasons.push(`claimed modified but ${rel} does not exist on disk`);
-      } else if (!beforeKnown) {
-        status = "UNPROVEN";
-        claimReasons.push(
-          `cannot prove modification: ${rel} is untracked and no before-state snapshot was supplied`,
-        );
-      } else if (contentChanged === false) {
-        status = "MISMATCH";
-        claimReasons.push(
-          `claimed modified but content hash is IDENTICAL to the before-state (${(before.hash ?? "").slice(0, 12)}…)`,
-        );
-      } else if (contentChanged === null) {
-        status = "UNPROVEN";
-        claimReasons.push(`content hash unavailable for ${rel} — cannot prove modification`);
-      } else {
-        // content genuinely changed
-        const headContent = contentAtHead(repoAbs, rel);
-        const diskContent = readDisk(repoAbs, rel).content ?? "";
-        if (headContent !== null && whitespaceOnly(headContent, diskContent)) {
-          status = "UNPROVEN";
-          claimReasons.push(`only WHITESPACE changed in ${rel} — no substantive modification observed`);
-          notes.push("whitespace-only diff");
-        } else if (after.tracked && after.gitStatus === null) {
-          status = "UNPROVEN";
-          claimReasons.push(`content changed on disk but git reports no diff for tracked file ${rel}`);
-        } else {
-          push(
-            "git diff",
-            after.tracked ? true : null,
-            after.tracked ? `porcelain "${after.gitStatus}"` : "untracked — filesystem hash change is the evidence",
-          );
-        }
-      }
-    } else {
-      // deleted
-      if (after.exists) {
-        status = "MISMATCH";
-        claimReasons.push(`claimed deleted but ${rel} still exists on disk`);
-      } else if (!beforeKnown) {
-        status = "UNPROVEN";
-        claimReasons.push(
-          `cannot prove deletion: no before-state (snapshot or git HEAD) shows ${rel} ever existed`,
-        );
-      } else if (!before.exists) {
-        status = "MISMATCH";
-        claimReasons.push(`claimed deleted but ${rel} did not exist in the before-state either`);
-      } else {
-        if (before.tracked || after.gitStatus !== null) {
-          push("git diff", after.gitStatus !== null, after.gitStatus ? `porcelain "${after.gitStatus}"` : undefined);
-        } else {
-          push("git diff", null, "untracked file — git does not record its deletion");
-          notes.push("untracked deletion proven by filesystem absence only");
-        }
-      }
-    }
-
-    results.push({ claim: { op: claim.op, path: rel }, before, after, beforeKnown, signals, status, reasons: claimReasons, notes });
+    const { before, beforeKnown } = resolveBeforeState(repoAbs, rel, after, opts.before);
+    const outcome = evaluateClaim(repoAbs, claim, rel, before, beforeKnown, after);
+    results.push({
+      claim: { op: claim.op, path: rel },
+      before,
+      after,
+      beforeKnown,
+      signals: outcome.signals,
+      status: outcome.status,
+      reasons: outcome.reasons,
+      notes: outcome.notes,
+    });
   }
 
-  // ---- overall verdict: mismatch dominates, then unproven, then verified
-  const mismatched = results.filter((r) => r.status === "MISMATCH");
-  const unproven = results.filter((r) => r.status === "UNPROVEN");
-  let verdict: StateVerdict;
-  if (mismatched.length > 0) verdict = "STATE_MISMATCH";
-  else if (unproven.length > 0) verdict = "UNPROVEN";
-  else verdict = "STATE_VERIFIED";
-
-  for (const r of mismatched) reasons.push(...r.reasons);
-  for (const r of unproven) reasons.push(...r.reasons);
-  if (verdict === "STATE_VERIFIED") {
-    reasons.push("every claimed state change was independently observed on disk and in git");
-  }
-
+  const { verdict, hasMismatch } = summarizeStateVerdict(results, reasons);
   const otherChangedFiles = listWorkingTreeChanges(repoAbs).filter(
     (f) => !claimed.has(normalizeClaimPath(f)),
   );
-  if (mismatched.length > 0 && otherChangedFiles.length > 0) {
-    reasons.push(
-      `note: other working-tree changes observed (${otherChangedFiles.slice(0, 5).join(", ")}${otherChangedFiles.length > 5 ? ", …" : ""}) — the agent may have changed a different file than claimed`,
-    );
-  }
+  if (hasMismatch) pushOtherChangedNote(reasons, otherChangedFiles);
 
   return {
     repo: repoAbs,
@@ -434,13 +511,7 @@ function verifyStateClaimsImpl(
 
 /** Seal a state-verify result into .pitstop/ (tamper-evident, reuses evidence.ts). */
 export function sealStateResult(result: StateVerifyResult): StateVerifyResult {
-  const outDir = path.join(result.repo, ".pitstop");
-  fs.mkdirSync(outDir, { recursive: true });
-  const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const sealedPath = path.join(outDir, `state-verify-${ts}.json`);
-  const doc = {
-    timestamp: new Date().toISOString(),
-    repo: result.repo,
+  const { sealedPath, evidence } = sealResultDocument(result, "state-verify", `state verification for ${result.repo}`, {
     candidateBinding: result.candidateBinding,
     commitSha: result.commitSha,
     claims: result.claims,
@@ -448,10 +519,8 @@ export function sealStateResult(result: StateVerifyResult): StateVerifyResult {
     verdict: result.verdict,
     reasons: result.reasons,
     otherChangedFiles: result.otherChangedFiles,
-  };
-  const sealed = seal(doc, `state verification for ${result.repo}`);
-  fs.writeFileSync(sealedPath, JSON.stringify(sealed, null, 2));
-  return { ...result, sealedPath, evidence: (sealed as any).evidence };
+  });
+  return { ...result, sealedPath, evidence: evidence as StateVerifyResult["evidence"] };
 }
 
 /** Write a targeted BEFORE snapshot (sealed) for later comparison. */
@@ -462,7 +531,7 @@ export function writeStateSnapshot(repo: string, paths: string[]): { file: strin
   fs.mkdirSync(outDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const file = path.join(outDir, `state-snapshot-${ts}.json`);
-  const sealed = seal(
+  const sealed = sealRedacted(
     {
       timestamp: new Date().toISOString(),
       repo: repoAbs,
@@ -488,13 +557,7 @@ export function readStateSnapshot(file: string): Record<string, FileSnapshot> | 
 }
 
 export function checkStateEvidence(file: string): EvidenceCheck {
-  try {
-    const raw = fs.readFileSync(file, "utf8");
-    const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-    return checkEvidence(JSON.parse(clean));
-  } catch (e: any) {
-    return { status: "tampered", digest: "", reason: e.message };
-  }
+  return checkEvidenceFile(file);
 }
 
 /** Parse CLI claims of the form "modified:src/foo.ts". */

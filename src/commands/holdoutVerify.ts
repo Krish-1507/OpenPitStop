@@ -9,6 +9,7 @@ import {
   checkHoldoutEvidence,
 } from "../verify/holdout.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 /**
  * `pitstop holdout-verify` — FINAL holdout verification (anti-overfitting).
@@ -19,6 +20,137 @@ import { addEntry } from "../memory/store.js";
  * Full unredacted evidence is sealed OUTSIDE the repo (next to the holdout
  * suite), where an iterating agent receives no feedback from it.
  */
+type HoldoutResult = Awaited<ReturnType<typeof runHoldoutSuite>>;
+type HoldoutCheck = HoldoutResult["checks"][number];
+type HoldoutPaint = typeof chalk.green;
+
+function sealAndPlaceEvidence(result: HoldoutResult, opts: any): string | undefined {
+  let fullEvidencePath = result.fullEvidencePath;
+  if (!result.suiteDir) return fullEvidencePath;
+  const sealed = sealHoldoutResults(result);
+  fullEvidencePath = sealed.fullEvidencePath;
+  if (!opts.evidenceOut) return fullEvidencePath;
+  // move the full evidence file into the requested directory
+  const destDir = path.resolve(opts.evidenceOut);
+  fs.mkdirSync(destDir, { recursive: true });
+  const dest = path.join(destDir, path.basename(sealed.fullEvidencePath));
+  fs.renameSync(sealed.fullEvidencePath, dest);
+  result.fullEvidencePath = dest;
+  return dest;
+}
+
+function printHoldoutJson(result: HoldoutResult, fullEvidencePath: string | undefined): void {
+  console.log(
+    JSON.stringify(
+      redactDeep({
+        repo: result.repo,
+        suite: { id: result.suiteId, hash: result.suiteHash },
+        candidate: { ref: result.candidateRef, sha: result.candidateSha },
+        baseline: { ref: result.baselineRef, sha: result.baselineSha, discriminative: result.baselineDiscriminative },
+        checks: result.checks.map((c) => ({
+          id: c.id,
+          severity: c.severity,
+          candidatePass: c.candidate.pass,
+          baselineFail: c.baseline ? !c.baseline.pass : null,
+        })),
+        verdict: result.verdict,
+        reasons: result.reasons,
+        notes: result.notes,
+        summaryPath: result.summaryPath,
+        fullEvidencePath,
+      }),
+      null,
+      2,
+    ),
+  );
+}
+
+function renderHoldoutCheck(c: HoldoutCheck): string {
+  const mark = c.candidate.pass ? chalk.green("PASS ✓") : chalk.red("FAIL ✗");
+  const base = c.baseline ? (c.baseline.pass ? chalk.dim("  baseline: PASS") : chalk.dim("  baseline: FAIL")) : "";
+  return `  · ${c.id} [${c.severity}]  ${mark}${base}`;
+}
+
+function holdoutSummaryText(result: HoldoutResult): string {
+  return (
+    `${chalk.bold("suite:")} ${chalk.cyan(result.suiteId)}${result.suiteHash ? chalk.dim(`  (hash ${result.suiteHash.slice(0, 12)}…)`) : ""}\n` +
+    `${chalk.bold("candidate:")} ${result.candidateRef} @ ${chalk.dim(result.candidateSha.slice(0, 12))}…  ` +
+    `${chalk.bold("baseline:")} ${result.baselineRef ?? chalk.dim("none")}` +
+    (result.baselineSha ? chalk.dim(` @ ${result.baselineSha.slice(0, 12)}…`) : "") +
+    "\n\n" +
+    `${chalk.bold("holdout checks (redacted — details are sealed, not shown):")}\n` +
+    result.checks.map(renderHoldoutCheck).join("\n")
+  );
+}
+
+function printHoldoutSummaryBox(result: HoldoutResult): void {
+  console.log(
+    redactText(boxen(
+      holdoutSummaryText(result),
+      { title: " HOLDOUT — FINAL VERIFICATION ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.verdict === "HOLDOUT_PASS" ? "green" : "yellow" },
+    )),
+  );
+}
+
+function holdoutVerdictPaint(verdict: string): HoldoutPaint {
+  if (verdict === "HOLDOUT_PASS") return chalk.green;
+  if (verdict === "HOLDOUT_FAIL") return chalk.red;
+  if (verdict === "HOLDOUT_UNPROVEN") return chalk.yellow;
+  return chalk.red;
+}
+
+function holdoutVerdictBorder(verdict: string): "green" | "yellow" | "red" {
+  if (verdict === "HOLDOUT_PASS") return "green";
+  if (verdict === "HOLDOUT_UNPROVEN") return "yellow";
+  return "red";
+}
+
+function holdoutVerdictText(result: HoldoutResult): string {
+  const paint = holdoutVerdictPaint(result.verdict);
+  return (
+    `${paint(chalk.bold(result.verdict))}\n\n` +
+    result.reasons.map((r) => `· ${r}`).join("\n") +
+    (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`· ${n}`)).join("\n") : "") +
+    `\n\n${chalk.dim("visible checks passing ≠ requirement satisfied — the holdout was hidden from the agent")}`
+  );
+}
+
+function printHoldoutVerdictBox(result: HoldoutResult): void {
+  console.log(
+    redactText(boxen(
+      holdoutVerdictText(result),
+      {
+        title: " VERDICT ",
+        titleAlignment: "center",
+        borderStyle: "double",
+        padding: 1,
+        borderColor: holdoutVerdictBorder(result.verdict),
+      },
+    )),
+  );
+}
+
+function printHoldoutPaths(result: HoldoutResult, fullEvidencePath: string | undefined): void {
+  if (!result.summaryPath) return;
+  console.log(chalk.dim(`\nRedacted sealed summary (agent-visible): ${result.summaryPath}`));
+  console.log(chalk.dim(`Full unredacted evidence (outside the repo): ${fullEvidencePath ?? "n/a"}\n`));
+  const ev = checkHoldoutEvidence(result.summaryPath);
+  if (ev.status !== "verified") console.log(chalk.red(`Summary evidence check: ${ev.status} — ${ev.reason}`));
+}
+
+function printHoldoutHuman(result: HoldoutResult, fullEvidencePath: string | undefined): void {
+  printHoldoutSummaryBox(result);
+  printHoldoutVerdictBox(result);
+  printHoldoutPaths(result, fullEvidencePath);
+}
+
+function holdoutExitCode(verdict: string): number {
+  if (verdict === "HOLDOUT_PASS") return 0;
+  if (verdict === "HOLDOUT_FAIL") return 1;
+  if (verdict === "HOLDOUT_UNPROVEN") return 2;
+  return 3;
+}
+
 export const holdoutVerify = new Command("holdout-verify")
   .description(
     "Final HOLDOUT verification (anti-overfitting): run a hidden verification suite — defined " +
@@ -48,97 +180,12 @@ export const holdoutVerify = new Command("holdout-verify")
     });
 
     // seal BEFORE printing: summary into .pitstop (redacted), full evidence outside the repo
-    let fullEvidencePath = result.fullEvidencePath;
-    if (result.suiteDir) {
-      const sealed = sealHoldoutResults(result);
-      fullEvidencePath = sealed.fullEvidencePath;
-      if (opts.evidenceOut) {
-        // move the full evidence file into the requested directory
-        const destDir = path.resolve(opts.evidenceOut);
-        fs.mkdirSync(destDir, { recursive: true });
-        const dest = path.join(destDir, path.basename(sealed.fullEvidencePath));
-        fs.renameSync(sealed.fullEvidencePath, dest);
-        result.fullEvidencePath = dest;
-        fullEvidencePath = dest;
-      }
-    }
+    const fullEvidencePath = sealAndPlaceEvidence(result, opts);
 
     if (opts.json) {
-      console.log(
-        JSON.stringify(
-          {
-            repo: result.repo,
-            suite: { id: result.suiteId, hash: result.suiteHash },
-            candidate: { ref: result.candidateRef, sha: result.candidateSha },
-            baseline: { ref: result.baselineRef, sha: result.baselineSha, discriminative: result.baselineDiscriminative },
-            checks: result.checks.map((c) => ({
-              id: c.id,
-              severity: c.severity,
-              candidatePass: c.candidate.pass,
-              baselineFail: c.baseline ? !c.baseline.pass : null,
-            })),
-            verdict: result.verdict,
-            reasons: result.reasons,
-            notes: result.notes,
-            summaryPath: result.summaryPath,
-            fullEvidencePath,
-          },
-          null,
-          2,
-        ),
-      );
+      printHoldoutJson(result, fullEvidencePath);
     } else {
-      const paint =
-        result.verdict === "HOLDOUT_PASS"
-          ? chalk.green
-          : result.verdict === "HOLDOUT_FAIL"
-            ? chalk.red
-            : result.verdict === "HOLDOUT_UNPROVEN"
-              ? chalk.yellow
-              : chalk.red;
-
-      console.log(
-        boxen(
-          `${chalk.bold("suite:")} ${chalk.cyan(result.suiteId)}${result.suiteHash ? chalk.dim(`  (hash ${result.suiteHash.slice(0, 12)}…)`) : ""}\n` +
-            `${chalk.bold("candidate:")} ${result.candidateRef} @ ${chalk.dim(result.candidateSha.slice(0, 12))}…  ` +
-            `${chalk.bold("baseline:")} ${result.baselineRef ?? chalk.dim("none")}` +
-            (result.baselineSha ? chalk.dim(` @ ${result.baselineSha.slice(0, 12)}…`) : "") +
-            "\n\n" +
-            `${chalk.bold("holdout checks (redacted — details are sealed, not shown):")}\n` +
-            result.checks
-              .map((c) => {
-                const mark = c.candidate.pass ? chalk.green("PASS ✓") : chalk.red("FAIL ✗");
-                const base = c.baseline ? (c.baseline.pass ? chalk.dim("  baseline: PASS") : chalk.dim("  baseline: FAIL")) : "";
-                return `  · ${c.id} [${c.severity}]  ${mark}${base}`;
-              })
-              .join("\n"),
-          { title: " HOLDOUT — FINAL VERIFICATION ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: result.verdict === "HOLDOUT_PASS" ? "green" : "yellow" },
-        ),
-      );
-
-      console.log(
-        boxen(
-          `${paint(chalk.bold(result.verdict))}\n\n` +
-            result.reasons.map((r) => `· ${r}`).join("\n") +
-            (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`· ${n}`)).join("\n") : "") +
-            `\n\n${chalk.dim("visible checks passing ≠ requirement satisfied — the holdout was hidden from the agent")}`,
-          {
-            title: " VERDICT ",
-            titleAlignment: "center",
-            borderStyle: "double",
-            padding: 1,
-            borderColor:
-              result.verdict === "HOLDOUT_PASS" ? "green" : result.verdict === "HOLDOUT_UNPROVEN" ? "yellow" : "red",
-          },
-        ),
-      );
-
-      if (result.summaryPath) {
-        console.log(chalk.dim(`\nRedacted sealed summary (agent-visible): ${result.summaryPath}`));
-        console.log(chalk.dim(`Full unredacted evidence (outside the repo): ${fullEvidencePath ?? "n/a"}\n`));
-        const ev = checkHoldoutEvidence(result.summaryPath);
-        if (ev.status !== "verified") console.log(chalk.red(`Summary evidence check: ${ev.status} — ${ev.reason}`));
-      }
+      printHoldoutHuman(result, fullEvidencePath);
     }
 
     addEntry(repo, {
@@ -147,14 +194,7 @@ export const holdoutVerify = new Command("holdout-verify")
       context: `suite ${result.suiteHash.slice(0, 12)} · candidate ${result.candidateRef} · baseline ${result.baselineRef ?? "none"}`,
     });
 
-    process.exitCode =
-      result.verdict === "HOLDOUT_PASS"
-        ? 0
-        : result.verdict === "HOLDOUT_FAIL"
-          ? 1
-          : result.verdict === "HOLDOUT_UNPROVEN"
-            ? 2
-            : 3;
+    process.exitCode = holdoutExitCode(result.verdict);
   });
 
 export default holdoutVerify;

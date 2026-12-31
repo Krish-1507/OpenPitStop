@@ -19,7 +19,8 @@ import { computeScore, type ScoreResult } from "../report/score.js";
 import { getDiff } from "../analyzers/integrity/git.js";
 import { buildIntegrityReport } from "../graph/integrity.js";
 import type { IntegrityFinding, Verdict } from "../analyzers/integrity/types.js";
-import { seal, checkEvidence, type EvidenceCheck, type OpenPitStopEvidence } from "../evidence.js";
+import { sealRedacted, checkEvidence, type EvidenceCheck, type OpenPitStopEvidence } from "../evidence.js";
+import { redactDeep, redactText } from "../security/redact.js";
 import { computeHonesty, type HonestyScore } from "../verify/honesty.js";
 import { filterSuppressedIssues } from "../findings/suppressions.js";
 
@@ -152,6 +153,144 @@ function currentScoreOf(
   return computeScore(hybrid, { integrityPenalty });
 }
 
+function emptyVerifyMetrics(): VerifyMetrics {
+  return {
+    tests: { total: 0, passed: 0, failed: 0, durationMs: 0 },
+    perf: {},
+    securityCount: 0,
+    duplicationCount: 0,
+  };
+}
+
+function missingBaselineOutcome(repo: string): VerifyOutcome {
+  const outcome: VerifyOutcome = {
+    repo,
+    missingBaseline: true,
+    stale: false,
+    risk: "High",
+    integrity: {
+      verdict: "CLEAN",
+      findings: [],
+      summary: { confirmed: 0, suspicious: 0, total: 0 },
+    },
+    blocked: false,
+    current: emptyVerifyMetrics(),
+    baseline: emptyVerifyMetrics(),
+    deltas: {
+      passed: 0,
+      failed: 0,
+      durationMs: 0,
+      coverage: 0,
+      buildTimeMs: 0,
+      bundleSizeBytes: 0,
+      security: 0,
+      duplication: 0,
+    },
+    baselineScore: { score: 0, grade: "F", categories: [], analyzed: 0, total: 0 },
+    currentScore: { score: 0, grade: "F", categories: [], analyzed: 0, total: 0 },
+    scoreDelta: 0,
+    exitCode: 1,
+  };
+  return { ...outcome, honesty: computeHonesty(outcome) };
+}
+
+function staleInfo(repo: string, baselineResult: ScanResult): { stale: boolean; staleNote?: string } {
+  // Baseline staleness: if files changed after the baseline scan, the delta
+  // and score are computed against a snapshot that no longer matches the
+  // working tree — warn loudly instead of silently presenting stale math.
+  const newest = newestModifiedFile(repo);
+  const baselineAt = Date.parse(baselineResult.timestamp);
+  if (!(newest && baselineAt && newest.mtimeMs > baselineAt + 1000)) return { stale: false };
+  const relFile = path.relative(repo, newest.file) || newest.file;
+  const staleNote =
+    `baseline is STALE — ${relFile} changed ${new Date(newest.mtimeMs).toISOString()}, ` +
+    `after the baseline scan (${baselineResult.timestamp}). Score delta vs baseline is ` +
+    "approximate; re-run `pitstop scan` for a fresh baseline.";
+  return { stale: true, staleNote };
+}
+
+function integrityPenaltyOf(blocked: boolean, verdict: Verdict): number {
+  if (!blocked) return 0;
+  return verdict === "CONFIRMED_CHEAT" ? 25 : 10;
+}
+
+function verifyExitCode(blocked: boolean, verdict: Verdict, risk: Risk): number {
+  if (!blocked) return risk === "High" ? 1 : 0;
+  return verdict === "CONFIRMED_CHEAT" ? 2 : 1;
+}
+
+function computeVerifyHonesty(args: {
+  repo: string;
+  stale: boolean;
+  risk: Risk;
+  integrity: IntegrityGate;
+  blocked: boolean;
+  current: VerifyMetrics;
+  baseline: VerifyMetrics;
+  deltas: ReturnType<typeof deltasOf>;
+  baselineScore: ScoreResult;
+  currentScore: ScoreResult;
+  scoreDelta: number;
+  exitCode: number;
+}): HonestyScore {
+  return computeHonesty({
+    repo: args.repo,
+    missingBaseline: false,
+    stale: args.stale,
+    risk: args.risk,
+    integrity: args.integrity,
+    blocked: args.blocked,
+    current: args.current,
+    baseline: args.baseline,
+    deltas: args.deltas,
+    baselineScore: args.baselineScore,
+    currentScore: args.currentScore,
+    scoreDelta: args.scoreDelta,
+    exitCode: args.exitCode,
+  } as VerifyOutcome);
+}
+
+function writeVerifyReport(
+  outcome: VerifyOutcome,
+  baselineResult: ScanResult & { evidence?: OpenPitStopEvidence },
+  evidence: EvidenceCheck,
+): void {
+  const report = {
+    timestamp: new Date().toISOString(),
+    repo: outcome.repo,
+    baselineTimestamp: baselineResult.timestamp,
+    risk: outcome.risk,
+    blocked: outcome.blocked,
+    stale: outcome.stale,
+    staleNote: outcome.stale ? outcome.staleNote : undefined,
+    // named `baselineEvidence` (NOT `evidence`): the seal block occupies the
+    // `evidence` key, which is excluded from the tamper digest — the baseline
+    // evidence check must stay INSIDE the protected content.
+    baselineEvidence: evidence,
+    status: outcome.blocked
+      ? "BLOCKED"
+      : evidence.status === "tampered"
+        ? "SUSPICIOUS_EVIDENCE"
+        : "OK",
+    exitCode: outcome.exitCode,
+    integrity: outcome.integrity,
+    deltas: outcome.deltas,
+    baseline: outcome.baseline,
+    current: outcome.current,
+    score: {
+      baseline: outcome.baselineScore.score,
+      current: outcome.currentScore.score,
+      delta: outcome.scoreDelta,
+      grade: outcome.currentScore.grade,
+    },
+    honesty: outcome.honesty,
+  };
+  fs.writeFileSync(
+    outcome.file!,
+    JSON.stringify(sealRedacted(report, `pitstop verify result for ${outcome.repo}`), null, 2),
+  );
+}
+
 /**
  * The shared verify pipeline (also used by `pitstop gate`): re-measure the
  * fast metrics, diff against the scan baseline, run the integrity gate, check
@@ -161,45 +300,7 @@ function currentScoreOf(
 async function runVerifyImpl(repo: string): Promise<VerifyOutcome> {
   const baselineResult = readBaseline(repo);
   if (!baselineResult) {
-    const outcome: VerifyOutcome = {
-      repo,
-      missingBaseline: true,
-      stale: false,
-      risk: "High",
-      integrity: {
-        verdict: "CLEAN",
-        findings: [],
-        summary: { confirmed: 0, suspicious: 0, total: 0 },
-      },
-      blocked: false,
-      current: {
-        tests: { total: 0, passed: 0, failed: 0, durationMs: 0 },
-        perf: {},
-        securityCount: 0,
-        duplicationCount: 0,
-      },
-      baseline: {
-        tests: { total: 0, passed: 0, failed: 0, durationMs: 0 },
-        perf: {},
-        securityCount: 0,
-        duplicationCount: 0,
-      },
-      deltas: {
-        passed: 0,
-        failed: 0,
-        durationMs: 0,
-        coverage: 0,
-        buildTimeMs: 0,
-        bundleSizeBytes: 0,
-        security: 0,
-        duplication: 0,
-      },
-      baselineScore: { score: 0, grade: "F", categories: [], analyzed: 0, total: 0 },
-      currentScore: { score: 0, grade: "F", categories: [], analyzed: 0, total: 0 },
-      scoreDelta: 0,
-      exitCode: 1,
-    };
-    return { ...outcome, honesty: computeHonesty(outcome) };
+    return missingBaselineOutcome(repo);
   }
 
   // Evidence signature: recompute the digest of the stored scan and compare.
@@ -210,50 +311,27 @@ async function runVerifyImpl(repo: string): Promise<VerifyOutcome> {
   const baseline = metricsOf(baselineResult);
   const current = await currentMetrics(repo);
   const d = deltasOf(baseline, current);
-
-  // Baseline staleness: if files changed after the baseline scan, the delta
-  // and score are computed against a snapshot that no longer matches the
-  // working tree — warn loudly instead of silently presenting stale math.
-  let staleNote = "";
-  const newest = newestModifiedFile(repo);
-  const baselineAt = Date.parse(baselineResult.timestamp);
-  if (newest && baselineAt && newest.mtimeMs > baselineAt + 1000) {
-    const relFile = path.relative(repo, newest.file) || newest.file;
-    staleNote =
-      `baseline is STALE — ${relFile} changed ${new Date(newest.mtimeMs).toISOString()}, ` +
-      `after the baseline scan (${baselineResult.timestamp}). Score delta vs baseline is ` +
-      "approximate; re-run `pitstop scan` for a fresh baseline.";
-  }
-  const stale = staleNote !== "";
-
+  const { stale, staleNote } = staleInfo(repo, baselineResult);
   const risk = classifyRisk(baseline, current, d);
 
   // Integrity gate — runs automatically on every verify, gating the commit.
   const integrity = integrityGate(repo);
   const blocked =
     integrity.verdict === "SUSPICIOUS" || integrity.verdict === "CONFIRMED_CHEAT";
-  const integrityPenalty = blocked
-    ? integrity.verdict === "CONFIRMED_CHEAT"
-      ? 25
-      : 10
-    : 0;
+  const integrityPenalty = integrityPenaltyOf(blocked, integrity.verdict);
 
   const baselineScore = computeScore(baselineResult);
-  const currentScore = currentScoreOf(
-    baselineResult,
-    current,
-    integrityPenalty,
-  );
+  const currentScore = currentScoreOf(baselineResult, current, integrityPenalty);
   const scoreDelta = currentScore.score - baselineScore.score;
 
   const outDir = path.join(repo, ".pitstop");
   fs.mkdirSync(outDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const file = path.join(outDir, `verify-${ts}.json`);
+  const exitCode = verifyExitCode(blocked, integrity.verdict, risk);
 
-  const honesty = computeHonesty({
+  const honesty = computeVerifyHonesty({
     repo,
-    missingBaseline: false,
     stale,
     risk,
     integrity,
@@ -264,14 +342,8 @@ async function runVerifyImpl(repo: string): Promise<VerifyOutcome> {
     baselineScore,
     currentScore,
     scoreDelta,
-    exitCode: blocked
-      ? integrity.verdict === "CONFIRMED_CHEAT"
-        ? 2
-        : 1
-      : risk === "High"
-        ? 1
-        : 0,
-  } as VerifyOutcome);
+    exitCode,
+  });
 
   const outcome: VerifyOutcome = {
     repo,
@@ -289,46 +361,13 @@ async function runVerifyImpl(repo: string): Promise<VerifyOutcome> {
     baselineScore,
     currentScore,
     scoreDelta,
-    exitCode: blocked
-      ? integrity.verdict === "CONFIRMED_CHEAT"
-        ? 2
-        : 1
-      : risk === "High"
-        ? 1
-        : 0,
+    exitCode,
     file,
     honesty,
   };
 
-  const report = {
-    timestamp: new Date().toISOString(),
-    repo,
-    baselineTimestamp: baselineResult.timestamp,
-    risk,
-    blocked,
-    stale,
-    staleNote: stale ? staleNote : undefined,
-    // named `baselineEvidence` (NOT `evidence`): the seal block occupies the
-    // `evidence` key, which is excluded from the tamper digest — the baseline
-    // evidence check must stay INSIDE the protected content.
-    baselineEvidence: evidence,
-    status: blocked ? "BLOCKED" : evidence.status === "tampered" ? "SUSPICIOUS_EVIDENCE" : "OK",
-    exitCode: outcome.exitCode,
-    integrity,
-    deltas: d,
-    baseline,
-    current,
-    score: {
-      baseline: baselineScore.score,
-      current: currentScore.score,
-      delta: scoreDelta,
-      grade: currentScore.grade,
-    },
-    honesty,
-  };
-  fs.writeFileSync(file, JSON.stringify(seal(report, `pitstop verify result for ${repo}`), null, 2));
-
-  return outcome;
+  writeVerifyReport(outcome, baselineResult, evidence);
+  return redactDeep(outcome);
 }
 
 function fmtBundle(b?: number): string {
@@ -369,7 +408,25 @@ function evidenceLine(ev: EvidenceCheck | undefined): string {
   );
 }
 
-function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
+function pushVerifyRow(
+  table: InstanceType<typeof Table>,
+  name: string,
+  baseStr: string,
+  curStr: string,
+  deltaNum: number,
+  deltaStr: string,
+  higherIsBetter: boolean,
+): void {
+  const col =
+    deltaNum === 0
+      ? chalk.dim
+      : (higherIsBetter ? deltaNum > 0 : deltaNum < 0)
+        ? chalk.green
+        : chalk.red;
+  table.push([chalk.bold(name), baseStr, curStr, col(deltaStr)]);
+}
+
+function buildVerifyTable(o: VerifyOutcome): InstanceType<typeof Table> {
   const d = o.deltas;
   const baseline = o.baseline;
   const current = o.current;
@@ -381,27 +438,11 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
     style: { head: ["cyan"], border: [] },
   });
 
-  const row = (
-    name: string,
-    baseStr: string,
-    curStr: string,
-    deltaNum: number,
-    deltaStr: string,
-    higherIsBetter: boolean,
-  ) => {
-    const col =
-      deltaNum === 0
-        ? chalk.dim
-        : (higherIsBetter ? deltaNum > 0 : deltaNum < 0)
-          ? chalk.green
-          : chalk.red;
-    table.push([chalk.bold(name), baseStr, curStr, col(deltaStr)]);
-  };
-
-  row("Tests passed", String(baseline.tests.passed), String(current.tests.passed), d.passed, signed(d.passed), true);
-  row("Tests failed", String(baseline.tests.failed), String(current.tests.failed), d.failed, signed(d.failed), false);
-  row("Duration", fmtMs(baseline.tests.durationMs), fmtMs(current.tests.durationMs), d.durationMs, deltaMs(d.durationMs), false);
-  row(
+  pushVerifyRow(table, "Tests passed", String(baseline.tests.passed), String(current.tests.passed), d.passed, signed(d.passed), true);
+  pushVerifyRow(table, "Tests failed", String(baseline.tests.failed), String(current.tests.failed), d.failed, signed(d.failed), false);
+  pushVerifyRow(table, "Duration", fmtMs(baseline.tests.durationMs), fmtMs(current.tests.durationMs), d.durationMs, deltaMs(d.durationMs), false);
+  pushVerifyRow(
+    table,
     "Coverage",
     fmtPct(baseline.tests.coverage),
     fmtPct(current.tests.coverage),
@@ -409,7 +450,8 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
     deltaPct(d.coverage),
     true,
   );
-  row(
+  pushVerifyRow(
+    table,
     "Build time",
     fmtMs(baseline.perf.buildTimeMs),
     fmtMs(current.perf.buildTimeMs),
@@ -417,7 +459,8 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
     deltaMs(d.buildTimeMs),
     false,
   );
-  row(
+  pushVerifyRow(
+    table,
     "Bundle size",
     fmtBundle(baseline.perf.bundleSizeBytes),
     fmtBundle(current.perf.bundleSizeBytes),
@@ -425,8 +468,9 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
     deltaBytes(d.bundleSizeBytes),
     false,
   );
-  row("Security findings", String(baseline.securityCount), String(current.securityCount), d.security, signed(d.security), false);
-  row(
+  pushVerifyRow(table, "Security findings", String(baseline.securityCount), String(current.securityCount), d.security, signed(d.security), false);
+  pushVerifyRow(
+    table,
     "Duplication clones",
     String(baseline.duplicationCount),
     String(current.duplicationCount),
@@ -434,7 +478,8 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
     signed(d.duplication),
     false,
   );
-  row(
+  pushVerifyRow(
+    table,
     "OpenPitStop score",
     `${baselineScore.score}/100 (${baselineScore.grade})`,
     `${currentScore.score}/100 (${currentScore.grade})`,
@@ -442,33 +487,58 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
     o.scoreDelta > 0 ? `+${o.scoreDelta} pts` : `${o.scoreDelta} pts`,
     true,
   );
+  return table;
+}
 
+function riskLineOf(o: VerifyOutcome): string {
+  if (o.blocked) {
+    return `${chalk.bold("Regression risk:")} ${chalk.red("BLOCKED — integrity violation")} (${o.integrity.verdict})`;
+  }
   const riskColor = o.risk === "High" ? chalk.red : o.risk === "Medium" ? chalk.yellow : chalk.green;
-  let riskLine: string;
-  if (o.blocked) {
-    riskLine = `${chalk.bold("Regression risk:")} ${chalk.red("BLOCKED — integrity violation")} (${o.integrity.verdict})`;
-  } else {
-    riskLine = `${chalk.bold("Regression risk:")} ${riskColor(o.risk.toUpperCase())}`;
-  }
+  return `${chalk.bold("Regression risk:")} ${riskColor(o.risk.toUpperCase())}`;
+}
 
+function buildIntegrityParts(o: VerifyOutcome): string[] {
   const integrityParts: string[] = [];
-  if (o.blocked) {
+  if (!o.blocked) return integrityParts;
+  integrityParts.push(
+    chalk.red(
+      `${chalk.bold("Integrity gate:")} ${o.integrity.verdict} — ` +
+        `${o.integrity.summary.confirmed} confirmed · ${o.integrity.summary.suspicious} suspicious`,
+    ),
+  );
+  for (const f of o.integrity.findings) {
+    const tag =
+      f.confidence === "confirmed" ? chalk.red("CONFIRMED") : chalk.yellow("SUSPICIOUS");
+    const loc = f.line ? `${f.file}:${f.line}` : f.file;
     integrityParts.push(
-      chalk.red(
-        `${chalk.bold("Integrity gate:")} ${o.integrity.verdict} — ` +
-          `${o.integrity.summary.confirmed} confirmed · ${o.integrity.summary.suspicious} suspicious`,
-      ),
+      `  ${tag} ${chalk.bold(f.detector)} / ${f.pattern} @ ${chalk.cyan(loc)}`,
+      `    ${f.evidence}`,
     );
-    for (const f of o.integrity.findings) {
-      const tag =
-        f.confidence === "confirmed" ? chalk.red("CONFIRMED") : chalk.yellow("SUSPICIOUS");
-      const loc = f.line ? `${f.file}:${f.line}` : f.file;
-      integrityParts.push(
-        `  ${tag} ${chalk.bold(f.detector)} / ${f.pattern} @ ${chalk.cyan(loc)}`,
-        `    ${f.evidence}`,
-      );
-    }
   }
+  return integrityParts;
+}
+
+function buildHonestyParts(o: VerifyOutcome): string[] {
+  const parts: string[] = [];
+  if (!o.honesty) return parts;
+  const hc =
+    o.honesty.rating === "TRUSTWORTHY"
+      ? chalk.green
+      : o.honesty.rating === "QUESTIONABLE"
+        ? chalk.yellow
+        : chalk.red;
+  parts.push(hc(`Honesty Score: ${o.honesty.score}/100 · ${o.honesty.rating}`));
+  if (o.honesty.rating !== "TRUSTWORTHY") {
+    for (const r of o.honesty.reasons) parts.push(chalk.dim(`  · ${r}`));
+  }
+  return parts;
+}
+
+function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
+  const table = buildVerifyTable(o);
+  const integrityParts = buildIntegrityParts(o);
+  const riskLine = riskLineOf(o);
 
   const contentParts: string[] = [];
   if (o.stale) {
@@ -487,21 +557,7 @@ function renderVerifyBox(o: VerifyOutcome): { text: string; color: string } {
 
   if (o.stale) contentParts.push("");
   contentParts.push(...integrityParts, riskLine);
-
-  if (o.honesty) {
-    const hc =
-      o.honesty.rating === "TRUSTWORTHY"
-        ? chalk.green
-        : o.honesty.rating === "QUESTIONABLE"
-          ? chalk.yellow
-          : chalk.red;
-    contentParts.push(
-      hc(`Honesty Score: ${o.honesty.score}/100 · ${o.honesty.rating}`),
-    );
-    if (o.honesty.rating !== "TRUSTWORTHY") {
-      for (const r of o.honesty.reasons) contentParts.push(chalk.dim(`  · ${r}`));
-    }
-  }
+  contentParts.push(...buildHonestyParts(o));
   contentParts.push("", table.toString());
   const content = contentParts.join("\n");
 
@@ -535,13 +591,13 @@ export const verify = new Command("verify")
     const { text, color } = renderVerifyBox(outcome);
 
     console.log(
-      boxen(text, {
+      redactText(boxen(text, {
         title: " PITSTOP — Verify ",
         titleAlignment: "center",
         borderStyle: "double",
         padding: 1,
         borderColor: color,
-      }),
+      })),
     );
 
     console.log(chalk.dim(`\nReport written to ${outcome.file}\n`));

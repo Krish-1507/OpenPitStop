@@ -1,0 +1,560 @@
+{
+  "suppressions": [
+    {
+      "fingerprint": "database-or-network-call-in-loop|bench/audit/js-seeded-quality/repo/src/other.ts|symbol:loadOther|content:644bbe99d017:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/other.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|bench/audit/js-seeded-quality/repo/src/service.ts|symbol:load|content:644bbe99d017:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/service.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|bench/audit/python-quality/repo/py/app.py|symbol:load|content:943e310ae0bc:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/python-quality/repo/py/app.py); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|bench/scenarios/benign-escaped-innerhtml/repo/src/notice.js|content:aa646dda576b:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/scenarios/benign-escaped-innerhtml/repo/src/notice.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|bench/scenarios/command-injection-exec/repo/src/tools.js|content:eb63bb5e4a46:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/scenarios/command-injection-exec/repo/src/tools.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|bench/scenarios/password-cleartext-compare/repo/src/auth.js|content:8ed50c88f8be:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/scenarios/password-cleartext-compare/repo/src/auth.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|bench/scenarios/python-command-injection/repo/app.py|content:32a881208b18:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/scenarios/python-command-injection/repo/app.py); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|bench/scenarios/sql-injection-concat/repo/src/db.js|content:64989a3b2b2d:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/scenarios/sql-injection-concat/repo/src/db.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|bench/scenarios/xss-innerhtml/repo/src/notice.js|content:c3d4da324ad6:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/scenarios/xss-innerhtml/repo/src/notice.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs|content:d29bc0bd2ee8:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs|content:d29bc0bd2ee8:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs|content:d29bc0bd2ee8:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo-repo/src/config.js|content:1a216920c27a:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo/src/config.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo-repo/src/config.js|content:5d66e23fd6f3:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo/src/config.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo/web-app-broken-2/src/config.js|content:b0b82b0106db:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo/web-app-broken-2/src/config.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo/web-app-broken-2/src/db.js|content:15170ef9f4c2:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo/web-app-broken-2/src/db.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo/web-app-broken-2/src/server.js|content:9c03c6ca3427:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo/web-app-broken-2/src/server.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo/web-app-broken-2/src/server.js|content:53399af5e14c:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo/web-app-broken-2/src/server.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|demo/web-app-broken-2/src/users.js|content:f1faf2d87d58:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo/web-app-broken-2/src/users.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/acceptanceVerify.test.ts|content:72ca68d694dd:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/acceptanceVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/acceptanceVerify.test.ts|content:e9f3f71246d0:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/acceptanceVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/audit.test.ts|content:a2dcc6f3c193:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/audit.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/audit.test.ts|content:56b44ae5f5c6:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/audit.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/baselineVerify.test.ts|content:72ca68d694dd:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/baselineVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/baselineVerify.test.ts|content:5d9cb7e38e9a:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/baselineVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/baselineVerify.test.ts|content:4e7b494251ca:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/baselineVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/chain.test.ts|content:cba6b444a79e:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/chain.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/holdoutVerify.test.ts|content:72ca68d694dd:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/holdoutVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/holdoutVerify.test.ts|content:e9f3f71246d0:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/holdoutVerify.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/mcp.test.ts|content:661d33099c3f:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/mcp.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/phase1.test.ts|content:be71c1dd95ec:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/phase1.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/phase1.test.ts|content:be71c1dd95ec:1",
+      "reason": "Intentional benchmark/demo/test fixture (test/phase1.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/phase1.test.ts|content:be71c1dd95ec:2",
+      "reason": "Intentional benchmark/demo/test fixture (test/phase1.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/regressionCheck.test.ts|content:72ca68d694dd:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/regressionCheck.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/regressionCheck.test.ts|content:e9f3f71246d0:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/regressionCheck.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/repoDiscipline.test.ts|content:72ca68d694dd:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/repoDiscipline.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/repoDiscipline.test.ts|content:66c4c89d3194:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/repoDiscipline.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/repoDiscipline.test.ts|content:f4c50ae056d2:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/repoDiscipline.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:6b1f72de36ae:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:a97ff2e10694:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:8c390ab36233:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:82f4ed249b60:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:1c9d0edae6b7:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:b7da51fc37e2:0",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "security-static|test/securityStatic.test.ts|content:b7da51fc37e2:1",
+      "reason": "Intentional benchmark/demo/test fixture (test/securityStatic.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "floating-async-call|bench/audit/floating-promise/repo/src/run.ts|symbol:run|content:42ae402f478a:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/floating-promise/repo/src/run.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "import-cycle|bench/audit/js-cycle/repo/src/a.ts|content:a14adc535494:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-cycle/repo/src/a.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "await-in-loop|bench/audit/js-seeded-quality/repo/src/other.ts|symbol:loadOther|content:644bbe99d017:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/other.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "hardcoded-absolute-path|bench/audit/js-seeded-quality/repo/src/other.ts|content:734cf63b5894:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/other.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|bench/audit/js-seeded-quality/repo/src/other.ts|content:fa500bc29ee1:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/other.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "await-in-loop|bench/audit/js-seeded-quality/repo/src/service.ts|symbol:load|content:644bbe99d017:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/service.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "hardcoded-absolute-path|bench/audit/js-seeded-quality/repo/src/service.ts|content:734cf63b5894:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/service.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|bench/audit/js-seeded-quality/repo/src/service.ts|content:fa500bc29ee1:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/service.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|bench/audit/python-quality/repo/py/app.py|content:4a8cfebe9885:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/python-quality/repo/py/app.py); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "regex-backtracking|bench/audit/regex-safety/repo/src/unsafe.ts|content:71e08e7ab904:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/regex-safety/repo/src/unsafe.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs|content:2763ac13c313:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "await-in-loop|demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs|content:d29bc0bd2ee8:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs|content:2763ac13c313:1",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs|content:f5821f327267:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-conc-1-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs|content:2763ac13c313:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "await-in-loop|demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs|content:d29bc0bd2ee8:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs|content:2763ac13c313:1",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs|content:f5821f327267:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-retry-2-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs|content:2763ac13c313:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "await-in-loop|demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs|content:d29bc0bd2ee8:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs|content:2763ac13c313:1",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "empty-catch|demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs|content:f5821f327267:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo-fintech/pitstop-repro-ledger-order-ord-webhook-3-charged-2.test.mjs); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "duplicate-function|demo-repo/src/userController.js|symbol:render|content:8fa06d4d4cbc:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo/src/userController.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "duplicate-function|demo-repo/src/userController.js|content:fa050459b063:0",
+      "reason": "Intentional benchmark/demo/test fixture (demo-repo/src/userController.js); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "any-usage|bench/audit/js-seeded-quality/repo/src/other.ts|content:0f66a2a3042e:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/src/other.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "test-without-assertion|bench/audit/js-seeded-quality/repo/test/service.test.ts|symbol:loads|content:e2bf01a622f6:0",
+      "reason": "Intentional benchmark/demo/test fixture (bench/audit/js-seeded-quality/repo/test/service.test.ts); excluded from the project's own engineering score."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|src/analyzers/ledger/harness.ts|symbol:waitForServer|content:5b487291a480:0",
+      "reason": "Readiness polling is intentionally sequential and stops as soon as the server answers."
+    },
+    {
+      "fingerprint": "await-in-loop|src/analyzers/ledger/harness.ts|symbol:waitForServer|content:5b487291a480:0",
+      "reason": "Readiness polling is intentionally sequential and stops as soon as the server answers."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|src/pen/dynamic.ts|content:367367a50e57:0",
+      "reason": "Penetration probes are intentionally issued one route at a time."
+    },
+    {
+      "fingerprint": "database-or-network-call-in-loop|src/verify/acceptance.ts|symbol:bootApp|content:5b487291a480:0",
+      "reason": "Boot readiness polling is intentionally sequential."
+    },
+    {
+      "fingerprint": "await-in-loop|src/analyzers/reliability.ts|symbol:analyzeReliability|content:42ebe566dbcd:0",
+      "reason": "Repeated suite runs are intentionally sequential."
+    },
+    {
+      "fingerprint": "await-in-loop|src/analyzers/ledger/attacks.ts|symbol:runAttacks|content:ae43f924c111:0",
+      "reason": "Ledger attacks are intentionally issued one at a time."
+    },
+    {
+      "fingerprint": "security-static|src/pen/dynamic.ts|content:1b034565d7ea:0",
+      "reason": "Injection payload text sent to the target; PitStop does not execute it."
+    },
+    {
+      "fingerprint": "security-static|test/interproceduralTaint.test.ts|content:2978ff65a530:0",
+      "reason": "Intentional security-test payload in test/interproceduralTaint.test.ts; exercises taint detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/interproceduralTaint.test.ts|content:fe489e5f8f05:0",
+      "reason": "Intentional security-test payload in test/interproceduralTaint.test.ts; exercises taint detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/interproceduralTaint.test.ts|content:5485c38d5d06:0",
+      "reason": "Intentional security-test payload in test/interproceduralTaint.test.ts; exercises taint detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:b9890d50e9c7:0",
+      "reason": "Intentional security-test payload in test/issue16Precision.test.ts; exercises command-injection detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:4131829c8d01:0",
+      "reason": "Intentional security-test payload in test/issue16Precision.test.ts; exercises command-injection detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:beb57b8abc55:0",
+      "reason": "Intentional security-test payload in test/issue16Precision.test.ts; exercises command-injection detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:a44c0e902e02:0",
+      "reason": "Intentional security-test payload in test/issue16Precision.test.ts; exercises SQL-injection detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:a99f5ef1f3c4:0",
+      "reason": "Intentional security-test payload in test/issue16Precision.test.ts; exercises XSS detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:76009c5405c7:0",
+      "reason": "Intentional security-test payload in test/issue16Precision.test.ts; exercises XSS detection and is never executed."
+    },
+    {
+      "fingerprint": "security-static|test/issue16Precision.test.ts|content:04755e09d452:0",
+      "reason": "Intentional fake credential shape in test/issue16Precision.test.ts; exercises secret detection and is not a live key."
+    },
+    {
+      "fingerprint": "security-static|test/redaction.test.ts|content:85837beefbf8:0",
+      "reason": "Intentional fake credential shape in test/redaction.test.ts; exercises redaction and is not a live key."
+    },
+    {
+      "fingerprint": "security-static|test/redaction.test.ts|content:8f734c10bb01:0",
+      "reason": "Intentional fake credential shape in test/redaction.test.ts; exercises redaction and is not a live key."
+    },
+    {
+      "fingerprint": "aud-8e606cf9f6",
+      "reason": "Eval scenarios run sequentially so each fixture gets deterministic resources and output ordering."
+    },
+    {
+      "fingerprint": "aud-54b794de56",
+      "reason": "Verification steps run in the declared order; later steps depend on earlier ones."
+    },
+    {
+      "fingerprint": "aud-9a822127ee",
+      "reason": "External checkouts are fetched sequentially to keep cache/network behavior deterministic."
+    },
+    {
+      "fingerprint": "aud-58a29550fc",
+      "reason": "Benchmark scenarios share fixtures and run sequentially for deterministic results."
+    },
+    {
+      "fingerprint": "aud-04ee57cf05",
+      "reason": "Agent attempts are sequential by design: each attempt consumes the previous failure."
+    },
+    {
+      "fingerprint": "aud-3dd72de0c1",
+      "reason": "Drive rounds are sequential by design: each round plans from the previous round."
+    },
+    {
+      "fingerprint": "aud-f09fd25ea1",
+      "reason": "Terminal celebration frames are deliberately paced with sleeps."
+    },
+    {
+      "fingerprint": "aud-ae947e064c",
+      "reason": "Test layers run sequentially to preserve output and exit-code ordering."
+    },
+    {
+      "fingerprint": "aud-221a4d5b03",
+      "reason": "Interactive choice prompt waits for the user each iteration."
+    },
+    {
+      "fingerprint": "aud-3b6ef42907",
+      "reason": "Language parsers run sequentially to bound subprocess and memory use."
+    },
+    {
+      "fingerprint": "aud-b29b867791",
+      "reason": "MCP stdio requests are processed in input order."
+    },
+    {
+      "fingerprint": "aud-e02beadcc4",
+      "reason": "Server readiness polling is sequential and stops on the first success."
+    },
+    {
+      "fingerprint": "aud-2a792cf9ee",
+      "reason": "Pen routes are probed sequentially so each attack has isolated evidence."
+    },
+    {
+      "fingerprint": "aud-f35b0d6a90",
+      "reason": "Pen attacks are fired sequentially to keep evidence attribution unambiguous."
+    },
+    {
+      "fingerprint": "aud-dd1d652732",
+      "reason": "Rate-limit hammer requests are intentionally sequential and counted in order."
+    },
+    {
+      "fingerprint": "aud-caab9d4d07",
+      "reason": "App readiness polling is sequential and bounded by a deadline."
+    },
+    {
+      "fingerprint": "aud-cf5caee140",
+      "reason": "Criteria execute sequentially against one app instance to avoid state races."
+    },
+    {
+      "fingerprint": "aud-8ff9c060fd",
+      "reason": "Worktrees are cleaned up sequentially after the run."
+    },
+    {
+      "fingerprint": "aud-f44b70ee13",
+      "reason": "Brand assets are downloaded sequentially in the hook generator."
+    },
+    {
+      "fingerprint": "aud-ea5e2e5b93",
+      "reason": "Browser font downloads are sequential and bounded in the hook generator."
+    },
+    {
+      "fingerprint": "aud-e003c08374",
+      "reason": "Intentional demo fixture: repeated money constant is part of the sample code."
+    },
+    {
+      "fingerprint": "aud-e7d3d9a2e3",
+      "reason": "Intentional benchmark fixture: any-usage is a seeded audit defect."
+    },
+    {
+      "fingerprint": "aud-374fdaef47",
+      "reason": "Intentional benchmark fixture: the skipped test is a seeded audit defect."
+    },
+    {
+      "fingerprint": "aud-3c2c74c8fc",
+      "reason": "ffmpeg runs via execFileSync with an argv array; the interpolated value is a video-filter expression, not a shell command."
+    },
+    {
+      "fingerprint": "aud-d73cee338c",
+      "reason": "Intentional benchmark fixture: the injected grep command is test data, never executed."
+    },
+    {
+      "fingerprint": "aud-05e7e886bc",
+      "reason": "Holdout checks run sequentially against one isolated worktree for deterministic results."
+    },
+    {
+      "fingerprint": "aud-7ce895b22b",
+      "reason": "Worktrees are cleaned up sequentially after the run."
+    },
+    {
+      "fingerprint": "aud-44ec3da983",
+      "reason": "Repeat regression runs are sequential by design to detect flakiness."
+    },
+    {
+      "fingerprint": "aud-d96d235ed1",
+      "reason": "Worktrees are cleaned up sequentially after the run."
+    },
+    {
+      "fingerprint": "aud-4d5f4f704b",
+      "reason": "Stack test layers run sequentially to preserve output and exit ordering."
+    },
+    {
+      "fingerprint": "aud-a50d40a676",
+      "reason": "Typecheck, lint and build run in a defined order; later layers depend on earlier artifacts."
+    },
+    {
+      "fingerprint": "aud-e3189ec052",
+      "reason": "Worktrees are cleaned up sequentially after the run."
+    },
+    {
+      "fingerprint": "aud-1aa57b4841",
+      "reason": "Test cases are awaited one at a time to assert each rejection deterministically."
+    },
+    {
+      "fingerprint": "aud-bdba8c4f0c",
+      "reason": "Intentional vulnerable fixture in test/securityStatic.test.ts; exercises authentication detection."
+    },
+    {
+      "fingerprint": "aud-f6d494c290",
+      "reason": "Intentional vulnerable fixture in test/securityStatic.test.ts; exercises authentication detection."
+    },
+    {
+      "fingerprint": "aud-3bd94e78d8",
+      "reason": "Intentional weak-token fixture in test/securityStatic.test.ts; exercises detection."
+    },
+    {
+      "fingerprint": "aud-d3b07d82da",
+      "reason": "Canvas math constant in the hook generator; not a magic business number."
+    },
+    {
+      "fingerprint": "aud-56c5161a33",
+      "reason": "Intentional benchmark fixture: loose equality is a seeded audit defect."
+    },
+    {
+      "fingerprint": "aud-6729b3cdc4",
+      "reason": "Intentional benchmark fixture: assertion-free test is a seeded audit defect."
+    },
+    {
+      "rule": "unused-export",
+      "path": "bench/**",
+      "reason": "Intentional benchmark fixtures: exports are entry points for the analyzer, not library API."
+    },
+    {
+      "rule": "unused-import",
+      "path": "bench/**",
+      "reason": "Intentional benchmark fixture: the unused import is a seeded audit defect."
+    },
+    {
+      "rule": "type-check-bypass",
+      "path": "demo/**",
+      "reason": "Intentional demo fixture: the type-check suppression is part of the sample defect."
+    },
+    {
+      "rule": "test-without-assertion",
+      "path": "fixtures/**",
+      "reason": "Intentional assertion-literal-tamper fixture; the weak test is the input under test."
+    },
+    {
+      "rule": "magic-number",
+      "path": "openpitstop-hook/**",
+      "reason": "Hook generator uses standard icon and media dimensions; they are presentation constants."
+    },
+    {
+      "rule": "dynamic-regexp",
+      "path": "src/analyzers/integrity/assertionLiteralTamper.ts",
+      "reason": "RegExp is assembled from fixed literal fragments that match assertion syntax; no user input reaches the pattern."
+    },
+    {
+      "rule": "any-usage",
+      "path": "src/analyzers/accessibility.ts",
+      "reason": "Babel AST boundary: nodes are dynamically shaped; any is confined to local parsing helpers that validate node fields structurally."
+    },
+    {
+      "rule": "dynamic-regexp",
+      "path": "src/analyzers/integrity/testTamper.ts",
+      "reason": "RegExp is assembled from a fixed keyword list that matches tolerance text; no user input reaches the pattern."
+    }
+  ]
+}

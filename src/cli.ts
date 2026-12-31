@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import fs from "node:fs";
 import chalk from "chalk";
+import { packageVersion } from "./packageVersion.js";
 import { install } from "./commands/install.js";
 import { scan } from "./commands/scan.js";
 import { verify } from "./commands/verify.js";
@@ -44,6 +44,7 @@ import { verifyStack } from "./commands/verifyStack.js";
 import { flow } from "./commands/flow.js";
 import { guidedFirstRun } from "./firstRun.js";
 import { check } from "./commands/check.js";
+import { review } from "./commands/review.js";
 import { suppress } from "./commands/suppress.js";
 import { languages } from "./commands/languages.js";
 import { map } from "./commands/map.js";
@@ -89,23 +90,12 @@ function fatal(kind: string, err: unknown): void {
 process.on("uncaughtException", (err) => fatal("crash", err));
 process.on("unhandledRejection", (err) => fatal("error", err));
 
-function readVersion(): string {
-  try {
-    const pkg = JSON.parse(
-      fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-    ) as { version?: string };
-    return pkg.version ?? "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
-
 const program = new Command();
 
 program
   .name("pitstop")
   .description("Repo-aware engineering and security verification for coding agents. Run `pitstop` for the guided start.")
-  .version(readVersion())
+  .version(packageVersion())
   .option("--setup", "repeat the guided first-run setup instead of showing the returning-user menu")
   .option(
     "-y, --yes",
@@ -125,6 +115,7 @@ program
       "",
       chalk.bold("Verify a change"),
       "  pitstop check ship .    typecheck, lint, tests, strict release gate",
+      "  pitstop review [base]   changed-file review packet with sealed evidence",
       "  pitstop gate .          independent evidence gate (exit 0/1/2)",
       "  pitstop verify .        re-run tests and compare the sealed baseline",
       "",
@@ -139,6 +130,7 @@ program
   );
 
 program.addCommand(check);
+program.addCommand(review);
 program.addCommand(audit);
 program.addCommand(suppress);
 program.addCommand(languages);

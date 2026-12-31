@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { checkScanReuse } from "../scanCache.js";
 import { loadPenLatest } from "../pen/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 /**
  * `pitstop ready-check` — the token-economy gate.
@@ -42,26 +43,26 @@ export const readyCheckCmd = new Command("ready-check")
     const r = readyCheck(repo);
 
     if (options.json) {
-      console.log(JSON.stringify({ repo, ...r }, null, 2));
+      console.log(JSON.stringify(redactDeep({ repo, ...r }), null, 2));
     } else if (r.ready) {
       const pen = loadPenLatest(repo);
       console.log(
-        boxen(
+        redactText(boxen(
           `${chalk.green("READY")} — nothing changed since the baseline.\n\n` +
             `baseline: ${r.baselineTimestamp ?? "?"} (mode: ${r.baselineMode ?? "?"})${pen ? ` · pen report: ${pen.timestamp}` : ""}\n\n` +
             chalk.dim(`Use \`pitstop scan --reuse\` during iteration; run fresh checks for release evidence.\n`),
           { title: " PITSTOP — Ready Check ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "green" },
-        ),
+        )),
       );
     } else {
       console.log(
-        boxen(
+        redactText(boxen(
           `${chalk.yellow("FRESH SCAN NEEDED")} — baseline is not eligible for reuse.\n\n` +
             `changed: ${chalk.cyan(r.changedFile ?? "?")}\n` +
             `baseline: ${r.baselineTimestamp ?? "?"} (mode: ${r.baselineMode ?? "?"})\n\n` +
             (r.staleReason ?? "a re-scan is needed before `verify`/`gate` can be trusted."),
           { title: " PITSTOP — Ready Check ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "yellow" },
-        ),
+        )),
       );
     }
     process.exitCode = r.ready ? 0 : 1;

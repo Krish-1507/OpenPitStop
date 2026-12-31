@@ -99,7 +99,8 @@ function isKubernetesManifest(file: string): boolean {
   if (/(?:^|[./])(?:chart|values)(?:[.-]|\.)/.test(base) || /(?:^|[/\\])charts[/\\]/.test(file)) return false;
   if (/(?:^|[/\\])\.github[/\\]workflows[/\\]/.test(file)) return false;
   try {
-    const content = fs.readFileSync(file, "utf8").slice(0, 20000);
+    const MAX_MANIFEST_PREVIEW_CHARS = 20_000;
+    const content = fs.readFileSync(file, "utf8").slice(0, MAX_MANIFEST_PREVIEW_CHARS);
     return /^apiVersion\s*:\s*[^\s]+/m.test(content) && /^kind\s*:\s*\w+/m.test(content);
   } catch { return false; }
 }

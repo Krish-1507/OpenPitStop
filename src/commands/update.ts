@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
 import { execa } from "execa";
+import { redactDeep, redactText } from "../security/redact.js";
+import { samePath } from "../pathCompare.js";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 export const UP_TO_DATE = "You're up to date with OpenPitStop!!";
@@ -158,18 +160,6 @@ async function detectInstallKind(): Promise<{ kind: InstallKind; cwd: string; ro
   return { kind, cwd, root };
 }
 
-function samePath(left: string, right: string): boolean {
-  try {
-    const a = fs.realpathSync.native(left);
-    const b = fs.realpathSync.native(right);
-    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-  } catch {
-    const a = path.resolve(left);
-    const b = path.resolve(right);
-    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-  }
-}
-
 async function installedVersion(cwd: string, kind: "global" | "local"): Promise<string | null> {
   const result = await npm(
     kind === "global"
@@ -280,10 +270,10 @@ async function updateAction(options: UpdateOptions): Promise<void> {
   try {
     const result = await runUpdate(options);
     if (options.json) {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(redactDeep(result), null, 2));
       return;
     }
-    console.log(formatUpdateResult(result));
+    console.log(redactText(formatUpdateResult(result)));
     if (!result.upToDate && result.updated) {
       console.log(
         chalk.dim(
@@ -296,8 +286,8 @@ async function updateAction(options: UpdateOptions): Promise<void> {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (options.json) console.log(JSON.stringify({ error: message }, null, 2));
-    else console.error(chalk.red("OpenPitStop update failed: " + message));
+    if (options.json) console.log(JSON.stringify(redactDeep({ error: message }), null, 2));
+    else console.error(chalk.red("OpenPitStop update failed: " + redactText(message)));
     process.exitCode = updateErrorExitCode(message);
   }
 }

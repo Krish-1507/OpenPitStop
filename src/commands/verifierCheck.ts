@@ -11,9 +11,9 @@ import {
   parseMutateDelete,
   type Mutation,
   type VerifierCaseResult,
-  type VerifierHealth,
 } from "../verify/verifier.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 const MARK = (expected: string, actual: string) =>
   expected === actual ? chalk.green("✓") : chalk.red("✗");
@@ -38,7 +38,7 @@ function renderCase(c: VerifierCaseResult): string {
     const excerpt = tail.split(/\r?\n/).filter(Boolean).slice(0, 3).join("\n    ");
     lines.push(chalk.dim(`  output (excerpt):\n    ${excerpt}`));
   }
-  return lines.join("\n");
+  return redactText(lines.join("\n"));
 }
 
 export const verifierCheck = new Command("verifier-check")
@@ -125,7 +125,7 @@ export const verifierCheck = new Command("verifier-check")
       if (opts.json) {
         console.log(
           JSON.stringify(
-            {
+            redactDeep({
               repo: result.repo,
               commitSha: result.commitSha,
               verifier: result.verifier,
@@ -135,7 +135,7 @@ export const verifierCheck = new Command("verifier-check")
               good: result.good,
               bad: result.bad,
               sealedPath: result.sealedPath,
-            },
+            }),
             null,
             2,
           ),
@@ -167,16 +167,16 @@ export const verifierCheck = new Command("verifier-check")
         }
         if (result.verdict === "INTEGRITY_FAILURE") {
           console.log(
-            boxen(
-              `${chalk.bold("INTEGRITY_FAILURE")}\n\n${result.reasons.map((r) => `· ${r}`).join("\n")}`,
+            redactText(boxen(
+              `${chalk.bold("INTEGRITY_FAILURE")}\n\n${result.reasons.map((r) => `• ${r}`).join("\n")}`,
               { title: " VERIFIER CHECK ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: "red" },
-            ),
+            )),
           );
         } else {
           const color: any =
             result.verdict === "VERIFIER_VALID" ? "green" : result.verdict === "VERIFIER_WEAK" ? "yellow" : "red";
           console.log(
-            boxen(
+            redactText(boxen(
               `${chalk.bold(result.verdict)}\n\n` +
                 `known-good: ${result.good!.expected} expected → ${result.good!.actual} actual\n` +
                 `known-bad:  ${result.bad!.expected} expected → ${result.bad!.actual} actual\n\n` +
@@ -184,7 +184,7 @@ export const verifierCheck = new Command("verifier-check")
                 (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`· ${n}`)).join("\n") : "") +
                 `\n\n${chalk.dim("falsifiable = the verifier CAN say NO; this proves the harness, not full coverage")}`,
               { title: " VERDICT ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: color },
-            ),
+            )),
           );
         }
         if (result.sealedPath) {

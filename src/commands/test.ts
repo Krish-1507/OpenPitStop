@@ -5,6 +5,7 @@ import boxen from "boxen";
 import { Command } from "commander";
 import { safeExecAsync, commandExists, detectLanguage } from "../analyzers/util.js";
 import { detectPackageManager, workspaceTestCommand } from "../projectShape.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 export interface TestLayerSpec {
   layer: "unit" | "integration" | "e2e";
@@ -254,7 +255,7 @@ function label(text: string): string {
   return chalk.bold(chalk.cyan(text.padEnd(14)));
 }
 
-export function renderTestPyramid(runs: LayerRun[], repo: string): string {
+export function renderTestPyramid(runs: LayerRun[], _repo: string): string {
   const lines: string[] = [];
   for (const r of runs) {
     const duration = r.durationMs >= 1000 ? `${(r.durationMs / 1000).toFixed(1)}s` : `${r.durationMs}ms`;
@@ -296,13 +297,13 @@ export function renderTestPyramid(runs: LayerRun[], repo: string): string {
   } else if (runs.some((r) => r.status === "ok")) {
     lines.push("", chalk.green("All discovered layers green — this is a shippable test pyramid."));
   }
-  return boxen(lines.join("\n"), {
+  return redactText(boxen(lines.join("\n"), {
     title: " PITSTOP — Test Pyramid ",
     titleAlignment: "center",
     borderStyle: "double",
     padding: 1,
     borderColor: "cyan",
-  });
+  }));
 }
 
 export const testCmd = new Command("test")
@@ -345,7 +346,7 @@ export const testCmd = new Command("test")
     runs.sort((a, b) => LAYER_ORDER[a.layer] - LAYER_ORDER[b.layer]);
 
     if (options.json) {
-      console.log(JSON.stringify({ repo, layers: runs }, null, 2));
+      console.log(JSON.stringify(redactDeep({ repo, layers: runs }), null, 2));
     } else {
       console.log(`\n${renderTestPyramid(runs, repo)}\n`);
       const skipped = runs.filter((r) => r.status === "skipped");

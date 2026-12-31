@@ -9,14 +9,14 @@
 
 [![npm version](https://img.shields.io/npm/v/openpitstop)](https://www.npmjs.com/package/openpitstop)
 [![CI](https://github.com/Krish-1507/OpenPitStop/actions/workflows/ci.yml/badge.svg)](https://github.com/Krish-1507/OpenPitStop/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 Working code can still be wrong for the system. A change can pass a test while bypassing
 authentication, crossing a module boundary, weakening an assertion, or breaking a real user
 flow. PitStop makes those questions part of a repeatable workflow, with inspectable evidence
 and explicit `UNPROVEN` results when the checks cannot establish an answer.
 
-**Local CLI · Bring your own coding agent · No PitStop account · No telemetry · MIT**
+**Local CLI · Bring your own coding agent · No PitStop account · No telemetry · Apache-2.0**
 
 > **Project status:** OpenPitStop is young and maintained by one contributor. The demo below is an onboarding aid, not field evidence. Read the [reality check](#reality-check) before adopting it for a production gate.
 
@@ -138,6 +138,40 @@ skipped checks with reasons, and ends with concrete next steps. `--json` returns
 report for automation. Quick/deep exit `0` when the check completed; ship propagates the
 strict gate exit code (`0` verified, `1` failed/unproven, `2` tamper/cheat).
 
+### Review the changed lines
+
+```bash
+pitstop review                    # working tree vs HEAD
+pitstop review origin/main        # working tree vs origin/main
+pitstop review --json             # machine-readable packet
+```
+
+`pitstop review` runs the quick baseline, compares the working tree (including untracked
+files) against a base ref, and separates findings on added or modified lines from
+findings that merely sit in changed files. It writes a PR-ready Markdown packet
+(`.pitstop/review-latest.md`) and a sealed JSON packet (`.pitstop/review-latest.json`)
+with the evidence digest. Changed-line attribution is file/line overlap, not blame;
+tests, build, flakiness and the verification stack are not run in quick review. See the
+[review guide](docs/review.md).
+
+### Keep gate policy in the repository
+
+`.pitstop/profile.json` is loaded automatically by `pitstop gate` and `pitstop scan`;
+explicit CLI flags still win. Put the minimum score, strictness, required layers and
+scan fail-on policy in one reviewed file:
+
+```json
+{
+  "schemaVersion": 1,
+  "gate": { "score": 70, "strict": true, "require": ["stack", "baseline"] },
+  "scan": { "failOn": "high", "minScore": 65 }
+}
+```
+
+Invalid profiles fail early instead of silently disabling a gate. `--profile` forces the
+default path and `--profile <path>` loads a custom file. See
+[policy profiles](docs/policy-profile.md).
+
 ### Audit the whole repository, not just the diff
 
 | Command | Runs | Honest limit |
@@ -175,7 +209,9 @@ literals, hardcoded URLs and paths, repeated magic numbers, long lines and comme
 stripping, with **no AST, call graph or language-specific semantics**. The broader
 `pitstop languages` capability uses Tree-sitter or an explicitly labeled heuristic when a
 grammar is installed; that is separate from the audit and is never implied by it. Missing
-grammars and tools stay visible.
+grammars and tools stay visible. Built-in static security rules now include targeted
+checks for Rust, C/C++, Go, Java/Kotlin, Ruby, PHP, C# and other supported extensions;
+they are pattern rules, not taint proof. See the [language boundary](docs/languages.md).
 
 Install the slash command into your coding CLI, then speak naturally:
 
@@ -470,7 +506,7 @@ for inspection or manual installation. In a host that supports the installed com
 pitstop mcp          # stdio MCP server; the host agent calls the tools
 ```
 
-The server exposes `pitstop_understand`, `pitstop_map`, `pitstop_scan`,
+Pitstop MCP exposes `pitstop_understand`, `pitstop_map`, `pitstop_scan`,
 `pitstop_release_gate`, `pitstop_reproduce` and `pitstop_bench`. The gate reads sealed
 evidence, so an agent that claims a fix works still needs a verdict from OpenPitStop's own
 records; a missing or tampered baseline is never a pass. Only `.pitstop/` and a repro test
@@ -492,9 +528,10 @@ pitstop suppress --remove sup-1a2b3c4d
 
 A finding-specific dismissal is bound to the finding's code fingerprint. If the relevant
 code changes, the old dismissal stops applying and the finding is reconsidered. Expired
-dismissals stop applying too. Dismissed findings stay visible in scan history and reports,
-are excluded from active counts and the score, and are exported to SARIF as suppressed
-results with the reason. [First-run and trust controls](docs/first-run.md).
+dismissals stop applying too. Dismissed findings stay visible in scan history and reports
+and are excluded from active counts and the score, but they are not exported to SARIF by
+default so code scanning does not open alerts for findings the project already accepted.
+[First-run and trust controls](docs/first-run.md).
 
 | Bundled target | Command location |
 |---|---|
@@ -517,7 +554,7 @@ extension integration. [Installer targets](src/installer/targets.ts).
 
 | Job | Commands |
 |---|---|
-| Start and navigate | bare `pitstop`, `check`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
+| Start and navigate | bare `pitstop`, `check`, `review`, `audit`, `scan`, `ask`, `next`, `try`, `demo`, `update` / `pitstop-update` |
 | Understand, map and plan | `understand`, `languages`, `map`, `impact`, `plan`, `architecture-check`, `memory` |
 | Measure and diagnose | `scan`, `check`, `audit`, `test`, `verify-stack`, `doctor`, `ready-check`, `bench`, `bench-external` |
 | Triage findings | `inspect`, `suppress` |
@@ -528,8 +565,8 @@ extension integration. [Installer targets](src/installer/targets.ts).
 | Integrate | `install`, `prompt`, `watch`, `ci`, `mcp` |
 
 Use `pitstop <command> --help` for exact options. `report --html` produces a self-contained
-HTML report and a README badge; `report --sarif` exports standardized findings with stable
-fingerprints, confidence, source tool and scoped suppressions. `share` creates a
+HTML report and a README badge; `report --sarif` exports active standardized findings with
+stable fingerprints, confidence and source tool. `share` creates a
 screenshot-ready card. `ci` produces PR-ready reports, and `install --hooks` installs a
 pre-commit gate. See the [GitHub Action guide](docs/github-action.md),
 [repository workflow guide](docs/repo-discipline.md) and [MCP guide](docs/mcp.md).
@@ -575,7 +612,7 @@ remain useful alongside it; the project does not claim universal detection super
 | [Aider](https://aider.chat/docs/repomap.html) | AI coding with repository maps and relevant context | A host editing agent; PitStop adds independently executed checks around its changes. |
 
 Research checked **2026-09-25** against the linked primary sources; the command surface was
-re-verified for **2026-12-05** (1.15.0). This is a capability comparison, not a benchmark.
+re-verified for **2026-12-31** (1.16.0). This is a capability comparison, not a benchmark.
 [Detailed audit, research and next milestones](docs/engineering-review.md).
 
 ## Architecture and limits
@@ -612,4 +649,4 @@ If PitStop catches a real failure, share the minimal reproduction and its eviden
 [Star the project](https://github.com/Krish-1507/OpenPitStop) or
 [open an issue](https://github.com/Krish-1507/OpenPitStop/issues).
 
-[MIT License](LICENSE) · Built by **Krish J**
+[Apache-2.0 License](LICENSE) · Built by **Krish J**

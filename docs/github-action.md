@@ -100,8 +100,10 @@ steps:
 Code scanning requires GitHub Advanced Security for private repositories and a token
 with `security-events: write`; fork PRs get a read-only token, so gate the upload on
 `github.event.pull_request.head.repo.full_name == github.repository` (or use a
-trusted same-repository branch). The SARIF includes dismissed findings as suppressed
-results, with the original reason, rather than silently dropping them.
+trusted same-repository branch). The SARIF export includes active findings only.
+Dismissed findings remain in scan history and reports, but are not written to the SARIF
+file by default: GitHub code scanning ignores external SARIF suppressions and would open
+alerts for findings a project already accepted.
 ### Manual scan gate (no Action required)
 
 If you want the complete repository scan in an existing workflow, run the CLI directly:
@@ -126,7 +128,7 @@ under `.pitstop/`; upload them as an artifact if you need the evidence after the
 | `fail-on` | empty | Run the complete scan gate and fail on confirmed findings at `critical`, `high`, `medium`, `low` (or `new` for baseline-only findings). |
 | `min-score` | empty | Run the complete scan gate and require this structural audit score (0-100). Fails closed when nothing is auditable. |
 | `reliability-runs` | `2` | Test repetitions for the complete scan gate (1-10). |
-| `version` | `latest` | Pin the CLI, e.g. `1.15.0`, for reproducible gates. |
+| `version` | `latest` | Pin the CLI, e.g. `1.16.0`, for reproducible gates. |
 
 If `fail-on` or `min-score` is set, the action runs **one** `pitstop scan` gate with both
 controls and skips the separate `pitstop ci` report pass, so a full repository is not scanned

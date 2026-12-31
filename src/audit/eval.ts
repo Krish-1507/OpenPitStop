@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runAudit } from "./run.js";
 import { renderMarkdown } from "./report.js";
 import { scoreFindings } from "./score.js";
-import type { AuditFinding, AuditMode, AuditReport } from "./types.js";
+import type { AuditFinding, AuditMode, AuditReport, AuditRunResult } from "./types.js";
 
 /**
  * audit/eval.ts — a dedicated, local evaluation suite for the audit.
@@ -163,9 +163,64 @@ export async function runAuditEval(repoRoot: string, options: AuditEvalOptions =
 
 async function evaluateScenario(config: EvalScenarioConfig, repo: string): Promise<EvalScenarioResult> {
   const started = Date.now();
+  const { first, second, fatal } = await attemptScenarioRuns(repo, config);
+  if (!first || !second) return failedScenario(config, started, fatal);
+
+  const report = first.report;
+  const active = report.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
+  const { matchedPositive, missing } = matchPositive(active, config.positive);
+  const triggered = triggeredNegatives(active, config.negative);
+  const unexpected = active.filter((_finding, position) => !matchedPositive.has(position)).length;
+  const checks = evaluateChecks(report, active, config, first, second);
+  const passed = scenarioPassed(missing, triggered, checks);
+  const overall = report.score.overall;
+
+  return {
+    name: config.name,
+    description: config.description,
+    mode: config.mode,
+    passed,
+    positive: { total: config.positive.length, matched: matchedPositive.size, missing },
+    negative: { total: config.negative.length, triggered },
+    findingCount: active.length,
+    unexpected,
+    score: {
+      value: overall,
+      ...(config.score ? { min: config.score.min, max: config.score.max } : {}),
+      passed: checks.scorePassed,
+    },
+    disclosure: checks.disclosure,
+    checks: {
+      reportStructure: checks.structure.ok,
+      evidenceComplete: checks.structure.evidenceOk,
+      deduplicated: checks.deduplicated,
+      scoreTraceable: checks.scoreTraceable,
+      deterministic: checks.deterministic,
+      findingsWithinBudget: checks.withinBudget,
+    },
+    determinism: checks.deterministic
+      ? "identical findings, score and risks across two runs"
+      : "run-to-run output changed",
+    runtimeMs: Date.now() - started,
+    warnings: [...first.warnings, ...checks.structure.problems],
+    ...(config.notes ? { notes: config.notes } : {}),
+    findings: active.map((finding) => ({
+      rule: finding.rule,
+      file: finding.location.file,
+      line: finding.location.line,
+      severity: finding.severity,
+      confirmation: finding.confirmation,
+    })),
+  };
+}
+
+async function attemptScenarioRuns(
+  repo: string,
+  config: EvalScenarioConfig,
+): Promise<{ first?: AuditRunResult; second?: AuditRunResult; fatal?: string }> {
   const options = { mode: config.mode, scope: [], useCache: false, persist: false };
-  let first;
-  let second;
+  let first: AuditRunResult | undefined;
+  let second: AuditRunResult | undefined;
   let fatal: string | undefined;
   try {
     first = await runAudit(repo, options);
@@ -173,51 +228,68 @@ async function evaluateScenario(config: EvalScenarioConfig, repo: string): Promi
   } catch (error) {
     fatal = (error as Error).message;
   }
+  return { first, second, fatal };
+}
 
-  if (!first || !second) {
-    return {
-      name: config.name,
-      description: config.description,
-      mode: config.mode,
-      passed: false,
-      positive: { total: config.positive.length, matched: 0, missing: config.positive },
-      negative: { total: config.negative.length, triggered: [] },
-      findingCount: 0,
-      unexpected: 0,
-      score: { value: 0, passed: false },
-      disclosure: [],
-      checks: {
-        reportStructure: false,
-        evidenceComplete: false,
-        deduplicated: false,
-        scoreTraceable: false,
-        deterministic: false,
-        findingsWithinBudget: false,
-      },
-      determinism: "not run: " + (fatal ?? "audit failed"),
-      runtimeMs: Date.now() - started,
-      warnings: [fatal ?? "audit failed"],
-      ...(config.notes ? { notes: config.notes } : {}),
-      findings: [],
-    };
-  }
+function failedScenario(config: EvalScenarioConfig, started: number, fatal: string | undefined): EvalScenarioResult {
+  const message = fatal ?? "audit failed";
+  return {
+    name: config.name,
+    description: config.description,
+    mode: config.mode,
+    passed: false,
+    positive: { total: config.positive.length, matched: 0, missing: config.positive },
+    negative: { total: config.negative.length, triggered: [] },
+    findingCount: 0,
+    unexpected: 0,
+    score: { value: 0, passed: false },
+    disclosure: [],
+    checks: {
+      reportStructure: false,
+      evidenceComplete: false,
+      deduplicated: false,
+      scoreTraceable: false,
+      deterministic: false,
+      findingsWithinBudget: false,
+    },
+    determinism: "not run: " + message,
+    runtimeMs: Date.now() - started,
+    warnings: [message],
+    ...(config.notes ? { notes: config.notes } : {}),
+    findings: [],
+  };
+}
 
-  const report = first.report;
-  const active = report.findings.filter((finding) => finding.lifecycle !== "suppressed" && finding.lifecycle !== "resolved");
+function matchPositive(
+  active: AuditFinding[],
+  expectations: EvalExpectation[],
+): { matchedPositive: Set<number>; missing: EvalExpectation[] } {
   const matchedPositive = new Set<number>();
   const missing: EvalExpectation[] = [];
-  for (const expected of config.positive) {
+  for (const expected of expectations) {
     // One-to-one: a duplicate finding cannot satisfy two expectations.
     const index = active.findIndex((finding, position) => !matchedPositive.has(position) && matches(finding, expected));
     if (index === -1) missing.push(expected);
     else matchedPositive.add(index);
   }
+  return { matchedPositive, missing };
+}
+
+function triggeredNegatives(active: AuditFinding[], expectations: EvalExpectation[]): EvalExpectation[] {
   const triggered: EvalExpectation[] = [];
-  for (const expected of config.negative) {
+  for (const expected of expectations) {
     if (active.some((finding) => matches(finding, expected))) triggered.push(expected);
   }
-  const unexpected = active.filter((_finding, position) => !matchedPositive.has(position)).length;
+  return triggered;
+}
 
+function evaluateChecks(
+  report: AuditReport,
+  active: AuditFinding[],
+  config: EvalScenarioConfig,
+  first: AuditRunResult,
+  second: AuditRunResult,
+) {
   const structure = checkStructure(report);
   const deduplicated = checkDedup(active);
   const scoreTraceable = checkScoreTrace(report, config.mode);
@@ -229,64 +301,34 @@ async function evaluateScenario(config: EvalScenarioConfig, repo: string): Promi
     (overall !== null && overall >= config.score.min && overall <= config.score.max);
   const disclosure = (config.disclose ?? []).map((expected) => {
     const language = report.coverage.languages.find(
-      (entry) => entry.displayName.toLowerCase() === expected.language.toLowerCase() || entry.language.toLowerCase() === expected.language.toLowerCase(),
+      (entry) =>
+        entry.displayName.toLowerCase() === expected.language.toLowerCase() ||
+        entry.language.toLowerCase() === expected.language.toLowerCase(),
     );
     return {
       expected: expected.language + ":" + expected.semantic,
       passed: Boolean(language && language.semantic === expected.semantic),
     };
   });
+  return { structure, deduplicated, scoreTraceable, deterministic, withinBudget, scorePassed, disclosure };
+}
 
-  const passed =
+function scenarioPassed(
+  missing: EvalExpectation[],
+  triggered: EvalExpectation[],
+  checks: ReturnType<typeof evaluateChecks>,
+): boolean {
+  return (
     missing.length === 0 &&
     triggered.length === 0 &&
-    structure.ok &&
-    deduplicated &&
-    scoreTraceable &&
-    deterministic &&
-    withinBudget &&
-    scorePassed &&
-    disclosure.every((entry) => entry.passed);
-
-  return {
-    name: config.name,
-    description: config.description,
-    mode: config.mode,
-    passed,
-    positive: {
-      total: config.positive.length,
-      matched: matchedPositive.size,
-      missing,
-    },
-    negative: { total: config.negative.length, triggered },
-    findingCount: active.length,
-    unexpected,
-    score: {
-      value: overall,
-      ...(config.score ? { min: config.score.min, max: config.score.max } : {}),
-      passed: scorePassed,
-    },
-    disclosure,
-    checks: {
-      reportStructure: structure.ok,
-      evidenceComplete: structure.evidenceOk,
-      deduplicated,
-      scoreTraceable,
-      deterministic,
-      findingsWithinBudget: withinBudget,
-    },
-    determinism: deterministic ? "identical findings, score and risks across two runs" : "run-to-run output changed",
-    runtimeMs: Date.now() - started,
-    warnings: [...first.warnings, ...structure.problems],
-    ...(config.notes ? { notes: config.notes } : {}),
-    findings: active.map((finding) => ({
-      rule: finding.rule,
-      file: finding.location.file,
-      line: finding.location.line,
-      severity: finding.severity,
-      confirmation: finding.confirmation,
-    })),
-  };
+    checks.structure.ok &&
+    checks.deduplicated &&
+    checks.scoreTraceable &&
+    checks.deterministic &&
+    checks.withinBudget &&
+    checks.scorePassed &&
+    checks.disclosure.every((entry) => entry.passed)
+  );
 }
 
 function checkStructure(report: AuditReport): { ok: boolean; evidenceOk: boolean; problems: string[] } {
@@ -384,14 +426,8 @@ function readConfig(file: string, fallback: string): EvalScenarioConfig {
   if (!Array.isArray(parsed.positive) || !Array.isArray(parsed.negative)) {
     throw new Error(file + ": positive and negative arrays are required.");
   }
-  const mode = parsed.mode ?? "deep";
-  if (mode !== "quick" && mode !== "deep" && mode !== "full") throw new Error(file + ": invalid mode " + mode);
-  for (const entry of [...parsed.positive, ...parsed.negative]) {
-    if (!entry || typeof entry.rule !== "string" || typeof entry.file !== "string") {
-      throw new Error(file + ": every expectation needs rule and file strings.");
-    }
-    if (entry.file.includes("..") || path.isAbsolute(entry.file)) throw new Error(file + ": fixture paths must stay inside the repo.");
-  }
+  const mode = resolveMode(file, parsed.mode);
+  validateExpectations(file, [...parsed.positive, ...parsed.negative]);
   return {
     name: parsed.name ?? fallback,
     description: parsed.description,
@@ -403,6 +439,23 @@ function readConfig(file: string, fallback: string): EvalScenarioConfig {
     ...(parsed.disclose ? { disclose: parsed.disclose } : {}),
     ...(parsed.notes ? { notes: parsed.notes } : {}),
   };
+}
+
+function resolveMode(file: string, requested: AuditMode | undefined): AuditMode {
+  const mode = requested ?? "deep";
+  if (mode !== "quick" && mode !== "deep" && mode !== "full") throw new Error(file + ": invalid mode " + mode);
+  return mode;
+}
+
+function validateExpectations(file: string, entries: EvalExpectation[]): void {
+  for (const entry of entries) {
+    if (!entry || typeof entry.rule !== "string" || typeof entry.file !== "string") {
+      throw new Error(file + ": every expectation needs rule and file strings.");
+    }
+    if (entry.file.includes("..") || path.isAbsolute(entry.file)) {
+      throw new Error(file + ": fixture paths must stay inside the repo.");
+    }
+  }
 }
 
 export function renderEvalMarkdown(report: AuditEvalReport): string {

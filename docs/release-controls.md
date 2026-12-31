@@ -1,6 +1,6 @@
 # Execution, evidence and spending controls
 
-OpenPitStop 1.15.0 makes four controls part of normal execution.
+OpenPitStop 1.16.0 makes four controls part of normal execution.
 
 ## Candidate-bound evidence
 

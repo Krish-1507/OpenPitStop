@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { seal } from "../evidence.js";
+import { sealRedacted } from "../evidence.js";
+import { redactDeep } from "../security/redact.js";
 import { buildUnderstanding, sealUnderstanding } from "../understand/index.js";
 import { detectProject } from "../onboarding/detect.js";
 import { tryScan } from "../commands/try.js";
@@ -16,6 +17,8 @@ import { buildCheckReport, type CheckMode, type CheckReport } from "./report.js"
 export interface RunCheckOptions {
   /** Persist the sealed check report (default true). Disable for pure previews. */
   persist?: boolean;
+  /** Include the complete ranked finding list in the report (used by `review`). */
+  includeAllFindings?: boolean;
 }
 
 function persistCheck(repo: string, report: CheckReport): CheckReport {
@@ -23,12 +26,13 @@ function persistCheck(repo: string, report: CheckReport): CheckReport {
   fs.mkdirSync(outDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   const file = path.join(outDir, `check-${ts}.json`);
-  report.evidencePath = path.relative(repo, file).replace(/\\/g, "/");
-  const sealed = seal({ kind: "openpitstop-check", ...report }, `pitstop ${report.mode} check for ${repo}`);
+  const safeReport = redactDeep(report);
+  safeReport.evidencePath = path.relative(repo, file).replace(/\\/g, "/");
+  const sealed = sealRedacted({ kind: "openpitstop-check", ...safeReport }, `pitstop ${report.mode} check for ${repo}`);
   const json = JSON.stringify(sealed, null, 2);
   fs.writeFileSync(file, json);
   fs.writeFileSync(path.join(outDir, "check-latest.json"), json);
-  return report;
+  return safeReport;
 }
 
 /**
@@ -70,8 +74,9 @@ export async function runCheck(
       understandingPath: understanding.sealedPath
         ? path.relative(repo, understanding.sealedPath).replace(/\\/g, "/")
         : undefined,
+      includeAllFindings: opts.includeAllFindings,
     });
-    return opts.persist === false ? report : persistCheck(repo, report);
+    return opts.persist === false ? redactDeep(report) : persistCheck(repo, report);
   }
 
   // A full scan is the evidence base for both deep and ship. Ship uses one
@@ -114,8 +119,9 @@ export async function runCheck(
       : undefined,
     stack,
     gate,
+    includeAllFindings: opts.includeAllFindings,
   });
-  return opts.persist === false ? report : persistCheck(repo, report);
+  return opts.persist === false ? redactDeep(report) : persistCheck(repo, report);
 }
 
 /** Latest sealed check summary, for the returning-user first-run screen. */

@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ScanIssue, ScanResult } from "../analyzers/types.js";
 import { enumerateFindings } from "../repro/ids.js";
 import { findingFingerprint } from "../findings/schema.js";
+import { redactDeep } from "../security/redact.js";
 import {
   addSuppression,
   flakyTestFingerprint,
@@ -43,7 +44,7 @@ export const suppress = new Command("suppress")
       const repo = path.resolve(opts.repo);
       if (opts.list) {
         const entries = listSuppressions(repo);
-        if (opts.json) console.log(JSON.stringify(entries, null, 2));
+        if (opts.json) console.log(JSON.stringify(redactDeep(entries), null, 2));
         else if (entries.length === 0) console.log(chalk.dim("No suppressions configured."));
         else for (const entry of entries) {
           const scope = entry.findingId ?? `${entry.rule}${entry.path ? ` @ ${entry.path}` : ""}`;
@@ -54,7 +55,7 @@ export const suppress = new Command("suppress")
       }
       if (opts.remove) {
         const removed = removeSuppression(repo, opts.remove);
-        console.log(opts.json ? JSON.stringify(removed, null, 2) : chalk.green(`Removed ${removed.id}. Run the check again to restore matching active findings.`));
+        console.log(opts.json ? JSON.stringify(redactDeep(removed), null, 2) : chalk.green(`Removed ${removed.id}. Run the check again to restore matching active findings.`));
         return;
       }
       if (!KINDS.has(opts.kind as SuppressionKind)) throw new Error("--kind must be false-positive, accepted-risk, or suppressed");
@@ -93,14 +94,14 @@ export const suppress = new Command("suppress")
         reason: opts.reason,
         expiresAt: opts.expires,
       });
-      if (opts.json) console.log(JSON.stringify(entry, null, 2));
+      if (opts.json) console.log(JSON.stringify(redactDeep(entry), null, 2));
       else {
         console.log(chalk.green(`Recorded ${entry.kind} suppression ${entry.id}.`));
         console.log(`Scope: ${entry.findingId ?? `${entry.rule}${entry.path ? ` @ ${entry.path}` : ""}`}`);
         console.log(chalk.dim("Run the check again. Accepted/suppressed findings remain visible in scan history and reports."));
       }
     } catch (error) {
-      if (opts.json) console.log(JSON.stringify({ ok: false, error: (error as Error).message }));
+      if (opts.json) console.log(JSON.stringify(redactDeep({ ok: false, error: (error as Error).message })));
       else console.error(chalk.red((error as Error).message));
       process.exitCode = 1;
     }

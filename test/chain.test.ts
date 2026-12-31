@@ -11,6 +11,7 @@ import {
   renderExplain,
 } from "../src/verify/chain.js";
 import { seal, checkEvidence, canonicalize } from "../src/evidence.js";
+import { git as execGit } from "./helpers/initRepo.js";
 
 function mkRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-chain-"));
@@ -23,10 +24,6 @@ function mkRepo(): string {
   return dir;
 }
 
-function execGit(dir: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: dir, encoding: "utf8", stdio: "pipe" }).trim();
-}
-import { execSync } from "node:child_process";
 
 function writeEvidence(repo: string, name: string, doc: object): string {
   const p = path.join(repo, ".pitstop", name);
@@ -35,7 +32,6 @@ function writeEvidence(repo: string, name: string, doc: object): string {
 }
 
 let SHA = "a".repeat(40);
-let activeRepo = "";
 
 function baselineDoc(verdict: string, sha = SHA) {
   return {

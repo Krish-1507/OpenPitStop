@@ -25,11 +25,14 @@ import { runIsolated } from "../sandbox/container.js";
  */
 
 import { execa } from "execa";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { detectLanguage } from "../analyzers/util.js";
+import { freePort } from "../freePort.js";
+import { controlHas } from "../sandbox/control.js";
+import { redactDeep } from "../security/redact.js";
 import { startRecordingProxy, type RecordingProxy } from "../sandbox/proxy.js";
 import {
   resolveNativeStart,
@@ -46,30 +49,6 @@ const RATE_LIMIT_HAMMER = 30;
 
 function preloadPath(): string {
   return fileURLToPath(new URL("../../templates/pen/preload.cjs", import.meta.url));
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.unref();
-    s.on("error", reject);
-    s.listen(0, () => {
-      const p = (s.address() as net.AddressInfo).port;
-      s.close(() => resolve(p));
-    });
-  });
-}
-
-function controlHas(controlPath: string, needle: string): boolean {
-  if (!fs.existsSync(controlPath)) return false;
-  try {
-    return fs
-      .readFileSync(controlPath, "utf8")
-      .split(/\r?\n/)
-      .some((l) => l.includes(needle));
-  } catch {
-    return false;
-  }
 }
 
 function waitForServer(
@@ -131,12 +110,14 @@ async function hit(
   p: string,
   body?: unknown,
   headers?: Record<string, string>,
+  authHeaders?: Record<string, string>,
 ): Promise<Hit> {
   const isStr = typeof body === "string";
   const effort: RequestInit = {
     method,
     headers: {
       ...(body !== undefined ? { "Content-Type": isStr ? "application/xml" : "application/json" } : {}),
+      ...(authHeaders ?? {}),
       ...(headers ?? {}),
     },
     body: body !== undefined ? (isStr ? body : JSON.stringify(body)) : undefined,
@@ -183,7 +164,6 @@ interface AttackDef {
 function buildAttacks(marker: string, canary: string): AttackDef[] {
   const xss = `<script>${marker}</script>`;
   const sql = `' OR '1'='1' -- ${marker}`;
-  const nosql = { $gt: "" };
   const trav = "../../../../etc/passwd";
   const cmd = `;echo ${marker};`;
   const q = (v: string): [string, string][] => [
@@ -293,6 +273,18 @@ function readOutbound(outboundPath: string): OutboundEvent[] {
 
 /* ------------------------------------------------------------------ */
 
+export interface PenDynamicAuth {
+  authorization?: string;
+  cookie?: string;
+}
+
+export interface PenDynamicOptions {
+  /** Deterministic canary/marker seed; defaults to PITSTOP_PEN_SEED or "pitstop". */
+  seed?: string;
+  /** Credentials sent on attack probes so protected routes can be reached. */
+  auth?: PenDynamicAuth;
+}
+
 export interface PenDynamicOutcome {
   status: "ok" | "aborted";
   note?: string;
@@ -302,20 +294,75 @@ export interface PenDynamicOutcome {
   durationMs: number;
   outboundEvents: number;
   findings: PenFinding[];
+  seed?: string;
+  authConfigured?: boolean;
 }
 
-export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise<PenDynamicOutcome> {
+/** Stable, run-independent marker derived from the seed (sha256 prefix). */
+export function penMarker(seed: string): string {
+  return "gpn" + createHash("sha256").update(String(seed), "utf8").digest("hex").slice(0, 10);
+}
+
+export function penProbeHeaders(auth?: PenDynamicAuth): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (auth?.authorization?.trim()) headers.Authorization = auth.authorization.trim();
+  if (auth?.cookie?.trim()) headers.Cookie = auth.cookie.trim();
+  return headers;
+}
+
+export function penOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): PenDynamicOptions {
+  const seed = env.PITSTOP_PEN_SEED?.trim() || undefined;
+  const authorization = env.PITSTOP_PEN_AUTHORIZATION?.trim() || undefined;
+  const cookie = env.PITSTOP_PEN_COOKIE?.trim() || undefined;
+  return {
+    ...(seed ? { seed } : {}),
+    ...(authorization || cookie ? { auth: { ...(authorization ? { authorization } : {}), ...(cookie ? { cookie } : {}) } } : {}),
+  };
+}
+
+const SECRET_ENV_NAME_RE =
+  /(?:^|_)(?:AUTH|AUTHORIZATION|COOKIE|COOKIES|CREDENTIAL|CREDENTIALS|SECRET|SECRETS|TOKEN|TOKENS|PASSWORD|PASSWD|KEY|KEYS|SESSION|PRIVATE)(?:_|$)/i;
+
+/** Host environment passed to the app is deny-listed so test credentials never leak in. */
+export function sanitizePenAppEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value === undefined) continue;
+    if (/^PITSTOP_/i.test(name) || /^NODE_OPTIONS$/i.test(name)) continue;
+    if (SECRET_ENV_NAME_RE.test(name)) continue;
+    out[name] = value;
+  }
+  return out;
+}
+
+export async function runDynamicLocal(
+  repo: string,
+  routes: PenRoute[],
+  options: PenDynamicOptions = {},
+): Promise<PenDynamicOutcome> {
   const t0 = Date.now();
-  const abortWith = (note: string): PenDynamicOutcome => ({
-    status: "aborted",
-    note,
-    routesProbed: 0,
-    attacks: 0,
-    bootMs: 0,
-    durationMs: Date.now() - t0,
-    outboundEvents: 0,
-    findings: [],
-  });
+  const seed = options.seed?.trim() || "pitstop";
+  const authHeaders = penProbeHeaders(options.auth);
+  const authConfigured = Object.keys(authHeaders).length > 0;
+  const abortWith = (note: string): PenDynamicOutcome =>
+    redactDeep({
+      status: "aborted",
+      note,
+      routesProbed: 0,
+      attacks: 0,
+      bootMs: 0,
+      durationMs: Date.now() - t0,
+      outboundEvents: 0,
+      findings: [],
+      seed,
+      authConfigured,
+    });
+
+  if (process.env.PITSTOP_OS_SANDBOX !== "docker") {
+    return abortWith(
+      "dynamic pen refused: live attacks mutate worktree state and must run inside the OS-isolated Docker sandbox; use runDynamic()",
+    );
+  }
 
   const lang = detectLanguage(repo);
   const nodeMode = lang === "js";
@@ -371,21 +418,19 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
 
   const bootStart = Date.now();
   const baseEnv: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...sanitizePenAppEnv(process.env),
     PORT: String(port),
     PITSTOP_PEN_CONTROL: controlPath,
     PITSTOP_PEN_OUTBOUND: outboundPath,
-    RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID || "rzp_test_pitstop000000",
-    RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET || "pitstop_fake_secret",
-    STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY || "sk_test_pitstop_fake",
-    NODE_ENV: process.env.NODE_ENV || "test",
+    RAZORPAY_KEY_ID: "rzp_test_pitstop000000",
+    RAZORPAY_KEY_SECRET: "pitstop_fake_secret",
+    STRIPE_SECRET_KEY: "sk_test_pitstop_fake",
+    NODE_ENV: "test",
   };
   const env: NodeJS.ProcessEnv = nodeMode
     ? {
         ...baseEnv,
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require=${preloadPath()}`]
-          .filter(Boolean)
-          .join(" "),
+        NODE_OPTIONS: `--require=${preloadPath()}`,
       }
     : {
         ...baseEnv,
@@ -403,6 +448,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     reject: false,
+    detached: process.platform !== "win32",
     maxBuffer: 50 * 1024 * 1024,
   });
 
@@ -423,30 +469,66 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
 
   const { up, aborted } = await waitForServer(baseUrl, () => exited, controlPath, STARTUP_TIMEOUT_MS);
 
-  const close = () => {
-    try {
-      child.kill();
-    } catch {
-      /* ignore */
+  let closed = false;
+  const waitChild = (ms: number) =>
+    Promise.race([child.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, ms))]);
+  const killTree = async (signal: NodeJS.Signals): Promise<void> => {
+    const pid = child.pid;
+    if (!pid) {
+      try {
+        child.kill(signal);
+      } catch {
+        /* ignore */
+      }
+      return;
     }
+    if (process.platform === "win32") {
+      await execa("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        reject: false,
+        timeout: 5000,
+        windowsHide: true,
+      }).catch(() => {});
+      return;
+    }
+    try {
+      process.kill(-pid, signal);
+    } catch {
+      try {
+        child.kill(signal);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  const close = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    await killTree("SIGTERM");
+    await waitChild(1500);
+    // Kill the whole process group even if the direct child exited: a
+    // descendant can otherwise outlive it and keep the port or writes alive.
+    await killTree("SIGKILL");
+    await waitChild(500);
     try {
       fs.closeSync(outFd);
     } catch {
       /* ignore */
     }
     if (proxy) {
-      proxy.close().catch(() => {
+      try {
+        await proxy.close();
+      } catch {
         /* ignore */
-      });
+      }
     }
   };
 
   if (!up) {
-    close();
+    await close();
     const note = aborted
       ? "the sandbox aborted during startup (a raw socket / uninterceptable channel fired before we were ready) — see the run dir for control.jsonl"
       : `app did not come up within ${STARTUP_TIMEOUT_MS / 1000}s (start: "${start.cmd} ${start.args.join(" ")}")`;
-    return {
+    return redactDeep({
       status: "aborted",
       note,
       routesProbed: 0,
@@ -455,7 +537,9 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       durationMs: Date.now() - t0,
       outboundEvents: readOutbound(outboundPath).length,
       findings: [],
-    };
+      seed,
+      authConfigured,
+    });
   }
   const bootMs = Date.now() - bootStart;
 
@@ -466,7 +550,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
   try {
     const probed = routes.slice(0, MAX_ROUTES_PROBED);
     routesProbed = probed.length;
-    const marker = `gpn${Math.floor(Math.random() * 1e8)}`;
+    const marker = penMarker(seed);
     const canaryHost = `ssrf-canary-${marker}.pitstop.invalid`;
     const canaryUrl = `http://${canaryHost}/pen`;
 
@@ -475,11 +559,13 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       const key = `${f.type}|${f.route ?? f.file ?? ""}`;
       if (seen.has(key)) return;
       seen.add(key);
-      findings.push({
-        id: findingIdFor("pen", f.type, f.route ?? f.file, f.title),
-        source: "pen-dynamic",
-        ...f,
-      });
+      findings.push(
+        redactDeep({
+          id: findingIdFor("pen", f.type, f.route ?? f.file, f.title),
+          source: "pen-dynamic",
+          ...f,
+        }),
+      );
     };
 
     for (const route of probed) {
@@ -543,7 +629,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
         const p = qs ? `${urlPath}${urlPath.includes("?") ? "&" : "?"}${qs}` : urlPath;
         const pre = readOutbound(outboundPath);
         const nextN = pre.length ? Math.max(...pre.map((o) => (o.n ?? 0))) : 0;
-        const res = await hit(baseUrl, atk.method, p, atk.body ? atk.body(marker, canaryUrl) : undefined);
+        const res = await hit(baseUrl, atk.method, p, atk.body ? atk.body(marker, canaryUrl) : undefined, undefined, authHeaders);
         attacks++;
 
         // canary-linked proof: only evidence recorded DURING this attack (n > nextN).
@@ -673,7 +759,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       // price-tampering: only on order/payment routes.
       if (route.method !== "GET" && moneyRoute) {
         const tPayload = { itemId: "x", amount: "0.01", quantity: 1, price: "0.01" };
-        const tres = await hit(baseUrl, route.method, urlPath, tPayload);
+        const tres = await hit(baseUrl, route.method, urlPath, tPayload, undefined, authHeaders);
         attacks++;
         if (tres.status < 300 && /"(?:amount|total|price)"\s*:\s*("?0\.01"?)/.test(tres.text)) {
           pushFinding({
@@ -696,13 +782,13 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       if (route.method !== "GET") {
         const xmlProbe = await hit(baseUrl, route.method, urlPath, `<?xml version="1.0"?><root>1</root>`, {
           "Content-Type": "application/xml",
-        });
+        }, authHeaders);
         attacks++;
         if (xmlProbe.status < 400) {
           const xxeBody = `<?xml version="1.0"?><!DOCTYPE x [<!ENTITY xxe SYSTEM "${canaryUrl}">]><root>&xxe;</root>`;
           const pre = readOutbound(outboundPath);
           const nextN = pre.length ? Math.max(...pre.map((o) => o.n ?? 0)) : 0;
-          const xres = await hit(baseUrl, route.method, urlPath, xxeBody, { "Content-Type": "application/xml" });
+          const xres = await hit(baseUrl, route.method, urlPath, xxeBody, { "Content-Type": "application/xml" }, authHeaders);
           attacks++;
           const inWin = readOutbound(outboundPath).filter((o) => (o.n ?? 0) > nextN);
           const xxeSsrf = inWin.filter((o) => o.kind === "http" && o.host && o.host.includes("ssrf-canary"));
@@ -744,7 +830,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
         });
         const pre = readOutbound(outboundPath);
         const nextN = pre.length ? Math.max(...pre.map((o) => o.n ?? 0)) : 0;
-        const dres = await hit(baseUrl, route.method, urlPath, { data: gadget, payload: gadget, body: gadget });
+        const dres = await hit(baseUrl, route.method, urlPath, { data: gadget, payload: gadget, body: gadget }, undefined, authHeaders);
         attacks++;
         const inWin = readOutbound(outboundPath).filter((o) => (o.n ?? 0) > nextN);
         const deserProof = inWin.filter((o) => o.kind === "spawn" && o.cmd && o.cmd.includes(marker));
@@ -768,7 +854,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       // JWT alg=none / weak-secret: on auth-like routes.
       if (route.loginLike || /(token|auth|login|session|jwt)/i.test(route.path)) {
         const noneTok = `${b64url('{"alg":"none","typ":"JWT"}')}.${b64url('{"user":"admin","role":"admin"}')}.`;
-        const jres = await hit(baseUrl, route.method, urlPath, undefined, { Authorization: `Bearer ${noneTok}` });
+        const jres = await hit(baseUrl, route.method, urlPath, undefined, { Authorization: `Bearer ${noneTok}` }, authHeaders);
         attacks++;
         if (jres.status < 300 && jres.status !== 401 && jres.status !== 403) {
           pushFinding({
@@ -792,7 +878,7 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
         let seen429 = 0;
         let after429Status = "";
         for (let i = 0; i < RATE_LIMIT_HAMMER; i++) {
-          const r = await hit(baseUrl, "POST", urlPath, { username: "admin", password: `x-${i}-${Math.random()}` });
+          const r = await hit(baseUrl, "POST", urlPath, { username: "admin", password: `x-${i}` }, undefined, authHeaders);
           attacks++;
           if (r.status === 429) {
             seen429++;
@@ -816,8 +902,8 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       }
     }
 
-    close();
-    return {
+    await close();
+    return redactDeep({
       status: "ok",
       note: nodeMode
         ? undefined
@@ -829,10 +915,12 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       durationMs: Date.now() - t0,
       outboundEvents: readOutbound(outboundPath).length,
       findings,
-    };
+      seed,
+      authConfigured,
+    });
   } catch (e: any) {
-    close();
-    return {
+    await close();
+    return redactDeep({
       status: "aborted",
       note: `dynamic phase crashed: ${(e as Error).message}`,
       routesProbed,
@@ -841,10 +929,30 @@ export async function runDynamicLocal(repo: string, routes: PenRoute[]): Promise
       durationMs: Date.now() - t0,
       outboundEvents: readOutbound(outboundPath).length,
       findings,
-    };
+      seed,
+      authConfigured,
+    });
   }
 }
-export async function runDynamic(repo: string, routes: PenRoute[]): Promise<PenDynamicOutcome> {
-  try { return await runIsolated<PenDynamicOutcome>(repo, "pen", routes); }
-  catch (error) { return { status: "aborted", note: String(error), routesProbed: 0, attacks: 0, bootMs: 0, durationMs: 0, outboundEvents: 0, findings: [] }; }
+export async function runDynamic(
+  repo: string,
+  routes: PenRoute[],
+  options: PenDynamicOptions = {},
+): Promise<PenDynamicOutcome> {
+  try {
+    return redactDeep(await runIsolated<PenDynamicOutcome>(repo, "pen", routes, options));
+  } catch (error) {
+    return redactDeep({
+      status: "aborted" as const,
+      note: String(error),
+      routesProbed: 0,
+      attacks: 0,
+      bootMs: 0,
+      durationMs: 0,
+      outboundEvents: 0,
+      findings: [],
+      seed: options.seed?.trim() || "pitstop",
+      authConfigured: Object.keys(penProbeHeaders(options.auth)).length > 0,
+    });
+  }
 }

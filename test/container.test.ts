@@ -7,7 +7,7 @@ import { containerArgs, sandboxExcluded, stageSandboxTree, safeEvidenceName } fr
 
 test("OS isolation policy has no egress, host networking, host write mount or privileges", () => {
   const args = containerArgs("/tmp/staging", "test");
-  for (const flag of ["--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=1000:1000", "--pids-limit=128", "--memory=1g"]) assert.ok(args.includes(flag), flag);
+  for (const flag of ["-i", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=1000:1000", "--pids-limit=128", "--memory=1g"]) assert.ok(args.includes(flag), flag);
   assert.ok(args.includes("type=bind,source=/tmp/staging,target=/input,readonly"));
   assert.ok(!args.includes("--privileged"));
   assert.throws(() => containerArgs("/tmp/x,readonly=false", "test"));

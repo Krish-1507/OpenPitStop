@@ -5,11 +5,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { seal } from "../evidence.js";
+import { sealRedacted } from "../evidence.js";
+import { redactDeep } from "../security/redact.js";
 import type { PenFinding, PenResult } from "./types.js";
 
 export function persistPen(repo: string, result: PenResult): { file: string } {
-  const sealed = seal(result, `pitstop pen result for ${repo}`);
+  const sealed = sealRedacted(result, `pitstop pen result for ${repo}`);
   const outDir = path.join(repo, ".pitstop");
   fs.mkdirSync(outDir, { recursive: true });
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -24,7 +25,7 @@ export function loadPenLatest(repo: string): PenResult | null {
   const p = path.join(repo, ".pitstop", "pen-latest.json");
   if (!fs.existsSync(p)) return null;
   try {
-    return JSON.parse(fs.readFileSync(p, "utf8")) as PenResult;
+    return redactDeep(JSON.parse(fs.readFileSync(p, "utf8")) as PenResult);
   } catch {
     return null;
   }

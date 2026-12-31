@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
 import {
   runRegressionCheck,
   sealRegressionResult,
@@ -12,37 +11,9 @@ import {
   recordBaselineEvidence,
 } from "../src/verify/regression.js";
 import { gateOutcome } from "../src/commands/gate.js";
-import { seal } from "../src/evidence.js";
-
-function git(repo: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-}
-
-function initRepo(testFiles: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-reg-"));
-  execSync("git init -q", { cwd: dir });
-  execSync('git config user.email "t@t.t"', { cwd: dir });
-  execSync('git config user.name "Test"', { cwd: dir });
-  for (const [rel, content] of Object.entries(testFiles)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  execSync("git add -A", { cwd: dir });
-  execSync("git commit -q -m baseline", { cwd: dir });
-  return dir;
-}
-
-function commit(repo: string, files: Record<string, string>, msg: string): string {
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(repo, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  execSync("git add -A", { cwd: repo });
-  execSync(`git commit -q -m "${msg}" --allow-empty`, { cwd: repo });
-  return git(repo, "rev-parse HEAD");
-}
+import { fakeOutcome } from "./helpers/gateOutcome.js";
+import { commit, git, initRepo } from "./helpers/initRepo.js";
+import { writeSealedGateReport } from "./helpers/sealedReport.js";
 
 const suite = (name: string, body: string) =>
   `import test from "node:test";\nimport assert from "node:assert/strict";\n${body}\n`;
@@ -186,7 +157,7 @@ test("8 — evidence mode: sealed baseline file + tampered evidence rejected", a
   const sealed = sealRegressionResult(first);
   assert.equal(checkRegressionEvidence(sealed.sealedPath!).status, "verified");
   // evidence-mode comparison against the sealed record
-  const r = await runRegressionCheck({
+  await runRegressionCheck({
     repo,
     command: "node --test x.test.js",
     baselineEvidenceFile: path.join(repo, ".pitstop", "regression-baseline.json").replace("regression-baseline.json", "regression-baseline.json"),
@@ -261,34 +232,8 @@ test("11 — baseline execution broken (bad command at baseline) → UNPROVEN", 
 
 // ---- gate integration
 
-function fakeOutcome(repo: string): any {
-  return {
-    repo,
-    missingBaseline: false,
-    stale: false,
-    risk: "Low",
-    blocked: false,
-    integrity: { verdict: "CLEAN", findings: [], summary: { confirmed: 0, suspicious: 0, total: 0 } },
-    evidence: { status: "verified", digest: "x" },
-    current: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    baseline: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    deltas: {},
-    baselineScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    currentScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    scoreDelta: 0,
-    exitCode: 0,
-  };
-}
-
 function writeRegressionReport(repo: string, verdict: string, regressions: string[] = []): string {
-  const dir = path.join(repo, ".pitstop");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "regression-test.json");
-  fs.writeFileSync(
-    file,
-    JSON.stringify(seal({ timestamp: new Date().toISOString(), repo, verdict, regressions, reasons: [] }, `regression check ${repo}`), null, 2),
-  );
-  return file;
+  return writeSealedGateReport(repo, "regression-test.json", "regression check", verdict, { regressions });
 }
 
 test("12 — gate: REGRESSION hard-blocks listing the regressed checks", () => {

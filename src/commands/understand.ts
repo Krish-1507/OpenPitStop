@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { buildUnderstanding, sealUnderstanding } from "../understand/index.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 export const understand = new Command("understand")
   .description(
@@ -20,7 +21,7 @@ export const understand = new Command("understand")
     try {
       const u = sealUnderstanding(repo, buildUnderstanding(repo));
       if (opts.json) {
-        console.log(JSON.stringify(u, null, 2));
+        console.log(JSON.stringify(redactDeep(u), null, 2));
       } else {
         const lines = [
           `${chalk.bold("language:")} ${u.primaryLanguage}${u.languages.length > 1 ? chalk.dim(` (+${u.languages.slice(1).join(", ")})`) : ""}`,
@@ -44,7 +45,7 @@ export const understand = new Command("understand")
           `${chalk.bold("architecture config:")} ${u.architectureConfigPath ?? chalk.dim("none — boundaries/protected/forbidden are unconfigured")}`,
         ];
         console.log(
-          boxen(lines.join("\n"), { title: " PITSTOP — REPO UNDERSTANDING ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" }),
+          redactText(boxen(lines.join("\n"), { title: " PITSTOP — REPO UNDERSTANDING ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" })),
         );
         if (u.sealedPath) console.log(chalk.dim(`\nSealed understanding written to ${u.sealedPath}`));
         console.log(
@@ -56,7 +57,7 @@ export const understand = new Command("understand")
       }
       addEntry(repo, { type: "fix", summary: "understand: repo awareness artifact built", context: `${u.primaryLanguage}, ${u.frameworks.length} frameworks, ${u.testLayers.length} test layers` });
     } catch (e: any) {
-      console.log(chalk.red(`understand failed: ${e.message}`));
+      console.log(chalk.red(`understand failed: ${redactText(e.message)}`));
       process.exitCode = 1;
     }
   });

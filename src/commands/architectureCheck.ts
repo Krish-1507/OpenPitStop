@@ -4,6 +4,7 @@ import boxen from "boxen";
 import path from "node:path";
 import { checkArchitecture, sealArchitectureResult } from "../verify/architecture.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 const KIND_PAINT: Record<string, (s: string) => string> = {
   "boundary-violation": chalk.red,
@@ -39,14 +40,14 @@ export const architectureCheck = new Command("architecture-check")
     result = sealArchitectureResult(result);
 
     if (opts.json) {
-      console.log(JSON.stringify({
+      console.log(JSON.stringify(redactDeep({
         repo: result.repo, from: result.from, to: result.to,
         configPath: result.configPath, changedFiles: result.changedFiles,
         entries: result.entries, verdict: result.verdict,
         reasons: result.reasons, notes: result.notes,
         planRef: result.planRef, approved: result.approved,
         sealedPath: result.sealedPath,
-      }, null, 2));
+      }), null, 2));
     } else {
       const bySeverity = {
         violation: result.entries.filter((e) => e.severity === "violation"),
@@ -71,22 +72,22 @@ export const architectureCheck = new Command("architecture-check")
         if (list.length > 20) lines.push(chalk.dim(`  … ${list.length - 20} more`));
       }
       console.log(
-        boxen(lines.join("\n"), {
+        redactText(boxen(lines.join("\n"), {
           title: " PITSTOP — ARCHITECTURE CHECK ",
           titleAlignment: "center",
           borderStyle: "round",
           padding: 1,
           borderColor: result.verdict === "CONFORMS" ? "green" : result.verdict === "APPROVAL_REQUIRED" ? "yellow" : "red",
-        }),
+        })),
       );
       const color: any = result.verdict === "CONFORMS" ? "green" : result.verdict === "APPROVAL_REQUIRED" ? "yellow" : "red";
       console.log(
-        boxen(
-          `${chalk.bold(result.verdict)}\n\n${result.reasons.map((r) => `· ${r}`).join("\n")}` +
-            (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`· ${n}`)).join("\n") : "") +
+        redactText(boxen(
+          `${chalk.bold(result.verdict)}\n\n${result.reasons.map((r) => `• ${r}`).join("\n")}` +
+            (result.notes.length ? "\n\n" + result.notes.map((n) => chalk.dim(`• ${n}`)).join("\n") : "") +
             `\n\n${chalk.dim("a change can pass every test and still be wrong for the system — this checks the system fit")}`,
           { title: " VERDICT ", titleAlignment: "center", borderStyle: "double", padding: 1, borderColor: color },
-        ),
+        )),
       );
       if (result.sealedPath) console.log(chalk.dim(`\nSealed evidence written to ${result.sealedPath}\n`));
     }

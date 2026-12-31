@@ -8,7 +8,8 @@ import boxen from "boxen";
 import chalk from "chalk";
 import path from "node:path";
 import { escapeHtml } from "../report/format.js";
-import { sortFindings, summarizeFindings, SEVERITY_ORDER, type PenFinding, type PenResult, type PenDrift } from "./types.js";
+import { redactText } from "../security/redact.js";
+import { sortFindings, SEVERITY_ORDER, type PenFinding, type PenResult, type PenDrift } from "./types.js";
 
 function sevPaint(sev: PenFinding["severity"]): (s: string) => string {
   switch (sev) {
@@ -136,13 +137,13 @@ export function renderPenBox(result: PenResult): string {
   lines.push(`  pitstop pen --fix      write repro tests + deterministic patches`);
   lines.push(`  pitstop drive <id>     hand the finding to your own agent and verify its fix`);
 
-  return boxen(lines.join("\n"), {
+  return redactText(boxen(lines.join("\n"), {
     title: " PITSTOP — Penetration Test ",
     titleAlignment: "center",
     borderStyle: "double",
     padding: 1,
     borderColor: sum.critical + sum.high > 0 ? "red" : "green",
-  });
+  }));
 }
 
 /** Self-contained Markdown report (also the basis for the HTML one). */
@@ -246,7 +247,7 @@ export function renderPenMarkdown(result: PenResult): string {
     }
     L.push("");
   }
-  return L.join("\n");
+  return redactText(L.join("\n"));
 }
 
 /** Self-contained HTML report (no external assets), mirroring other guard deeds. */
@@ -281,7 +282,7 @@ export function renderPenHtml(result: PenResult): string {
     })
     .join("\n");
 
-  return `<!doctype html>
+  return redactText(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OpenPitStop Pen Test — ${escapeHtml(result.repo)}</title>
 <style>
@@ -340,7 +341,7 @@ export function renderPenHtml(result: PenResult): string {
 ${result.drift ? driftHtml(result.drift) : ""}
 ${rows}
  <p class="muted">Coverage: the routes and patterns OpenPitStop knows how to fire. No proof of absence — rerun after every change.</p>
-</div></body></html>`;
+</div></body></html>`);
 }
 
 function driftHtml(d: PenDrift): string {

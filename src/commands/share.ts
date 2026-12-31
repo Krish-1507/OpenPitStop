@@ -8,6 +8,7 @@ import { computeScore, gradeHex, renderBadgeSvg } from "../report/score.js";
 import { checkEvidence, type EvidenceCheck } from "../evidence.js";
 import { enumerateFindings, type ReproFinding } from "../repro/ids.js";
 import type { ScanResult } from "../analyzers/types.js";
+import { redactText } from "../security/redact.js";
 
 const SEV_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, warning: 4 };
 
@@ -188,7 +189,7 @@ export const share = new Command("share")
     });
 
     const out = path.join(repo, "PITSTOP_CARD.html");
-    fs.writeFileSync(out, html);
+    fs.writeFileSync(out, redactText(html));
     console.log(chalk.cyan(`\nShare card written to ${out}`));
     console.log(
       chalk.dim(`   open it, screenshot at 1200×630, post it. Fully self-contained.\n`) +

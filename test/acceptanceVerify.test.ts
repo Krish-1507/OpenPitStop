@@ -12,11 +12,9 @@ import {
   acceptancePinPath,
 } from "../src/verify/acceptance.js";
 import { gateOutcome } from "../src/commands/gate.js";
-import { seal } from "../src/evidence.js";
-
-function git(repo: string, args: string): string {
-  return execSync(`git ${args}`, { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim();
-}
+import { fakeOutcome } from "./helpers/gateOutcome.js";
+import { commitFile as commit, git } from "./helpers/initRepo.js";
+import { writeSealedGateReport } from "./helpers/sealedReport.js";
 
 // Generic fixture: a tiny HTTP service with a health endpoint and a greet
 // endpoint, plus a unit-testable module. Nothing about any real project.
@@ -58,13 +56,6 @@ function initRepo(serverSrc: string, featureSrc: string): string {
   execSync("git add -A", { cwd: dir });
   execSync("git commit -q -m baseline", { cwd: dir });
   return dir;
-}
-
-function commit(repo: string, file: string, content: string, msg: string): string {
-  fs.writeFileSync(path.join(repo, file), content);
-  execSync("git add -A", { cwd: repo });
-  execSync(`git commit -q -m "${msg}" --allow-empty`, { cwd: repo });
-  return git(repo, "rev-parse HEAD");
 }
 
 const PORT = 47191;
@@ -311,34 +302,8 @@ test("12 — evidence carries expected vs observed per criterion", async () => {
 
 // ---- gate integration
 
-function fakeOutcome(repo: string): any {
-  return {
-    repo,
-    missingBaseline: false,
-    stale: false,
-    risk: "Low",
-    blocked: false,
-    integrity: { verdict: "CLEAN", findings: [], summary: { confirmed: 0, suspicious: 0, total: 0 } },
-    evidence: { status: "verified", digest: "x" },
-    current: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    baseline: { tests: { total: 1, passed: 1, failed: 0, durationMs: 1 }, perf: {}, securityCount: 0, duplicationCount: 0 },
-    deltas: {},
-    baselineScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    currentScore: { score: 100, grade: "A", categories: [], analyzed: 1, total: 1 },
-    scoreDelta: 0,
-    exitCode: 0,
-  };
-}
-
 function writeAcceptanceReport(repo: string, verdict: string): string {
-  const dir = path.join(repo, ".pitstop");
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "acceptance-test.json");
-  fs.writeFileSync(
-    file,
-    JSON.stringify(seal({ timestamp: new Date().toISOString(), repo, verdict, reasons: [] }, `acceptance ${repo}`), null, 2),
-  );
-  return file;
+  return writeSealedGateReport(repo, "acceptance-test.json", "acceptance", verdict);
 }
 
 test("13 — gate: NOT_SATISFIED hard-blocks; UNPROVEN surfaces; tampered blocks; absent = unchanged", () => {

@@ -1,7 +1,10 @@
 node_modules
 dist
 coverage
-.pitstop
+.pitstop/*
+!.pitstop/profile.json
+!.pitstop/suppressions.json
+!.pitstop/audit-suppress.json
 PITSTOP_REPORT.md
 PITSTOP_REPORT.sarif
 PITSTOP_BADGE.svg
@@ -34,3 +37,4 @@ scripts/__pycache__/
 .agents/
 .gifgen/
 docs/OpenPitStop_Complete_Post_Plan.txt
+skills-lock.json

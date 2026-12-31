@@ -1,21 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { analyzeSecurityStatic, STATIC_SECURITY_RULES } from "../src/analyzers/securityStatic.js";
 import { analyzeSecurity } from "../src/analyzers/security.js";
 import type { ScanIssue } from "../src/analyzers/types.js";
-
-function tmpRepo(files: Record<string, string>): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-sec-"));
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content, "utf8");
-  }
-  return dir;
-}
+import { tmpRepo } from "./helpers/initRepo.js";
 
 function cats(issues: ScanIssue[]): string[] {
   return issues.map((i) => i.category).filter((c): c is string => Boolean(c));

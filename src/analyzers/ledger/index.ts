@@ -1,5 +1,4 @@
 import { runIsolated } from "../../sandbox/container.js";
-import path from "node:path";
 import type { LedgerResult } from "../types.js";
 import { discover } from "./discover.js";
 import {

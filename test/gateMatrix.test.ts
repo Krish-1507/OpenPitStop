@@ -52,6 +52,26 @@ assert.equal(strictInvalid.layers.find((l) => l.id === "evidence-signature")?.st
 } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 
+test("malformed sealed evidence is CHEAT instead of crashing the gate", () => {
+  const repo = mkRepo();
+  try {
+    allPassingEvidence(repo);
+    writeDoc(repo, "acceptance-1.json", {
+      timestamp: "t",
+      candidate: { sha: SHA },
+      verdict: "SATISFIED",
+      criteria: 5,
+      reasons: [],
+    });
+    const d = evaluateGate(repo, live(), { threshold: 60 });
+    assert.equal(d.verdict, "CHEAT");
+    assert.equal(d.exitCode, 2);
+    assert.equal(d.layers.find((l) => l.id === "acceptance")?.status, "CHEAT");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("a failed current pipeline stage overrides an older passing artifact", () => {
   const repo = mkRepo();
   try {

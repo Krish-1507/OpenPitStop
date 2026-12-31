@@ -49,11 +49,13 @@ The index is deliberately explicit about its reach:
   magic numbers and long lines. It is marked `semantic: lexical`, not `none`, and is never
   presented as semantically audited. It has **no AST, call graph, route graph or
   language-specific semantics**; findings are potential leads, never confirmed defects.
-- `node_modules`, `.git`, build outputs, virtual environments, package caches,
-  dot-directories, and the benchmark/template/demo fixture directories that `pitstop scan`
-  also treats as out of scope (for example `bench/` and `templates/`) are excluded. The
-  bundled evaluation suite targets its fixtures directly, outside this default walk. Files
-  above 400 KB are skipped with a warning.
+- `node_modules`, `.git`, build outputs, virtual environments, package caches, and
+  dot-directories are excluded. Benchmark, template and demo directories (for example
+  `bench/`, `templates/`, `demo-repo/`) are ordinary code and **are** audited. A repository
+  that keeps intentional fixtures excludes them from its own score with
+  `.pitstop/audit-suppress.json` (fingerprint-scoped, each entry carrying a written reason).
+  The bundled evaluation suite targets its fixtures directly, outside this default walk.
+  Files above 400 KB are skipped with a warning.
 
 The resolved call graph only contains calls that resolve through a relative import or a
 same-file declaration. Method calls, aliases, reflection and dynamically registered routes

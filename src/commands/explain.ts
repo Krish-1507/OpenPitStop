@@ -9,6 +9,7 @@ import {
   canonicalChain,
 } from "../verify/chain.js";
 import { addEntry } from "../memory/store.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 /**
  * `pitstop explain` — the unified, explainable VERIFICATION EVIDENCE CHAIN.
@@ -34,7 +35,7 @@ export const explain = new Command("explain")
     const sealed = sealEvidenceChain(chain);
 
     if (opts.json) {
-      console.log(JSON.stringify({
+      console.log(JSON.stringify(redactDeep({
         repo: chain.repo,
         verdict: chain.verdict,
         summary: chain.summary,
@@ -43,16 +44,16 @@ export const explain = new Command("explain")
         canonical: canonicalChain(chain),
         sealedPath: sealed.path,
         evidenceDigest: sealed.evidence.digest,
-      }, null, 2));
+      }), null, 2));
     } else {
       console.log(
-        boxen(renderExplain(chain, opts.verbose === true), {
+        redactText(boxen(renderExplain(chain, opts.verbose === true), {
           title: " PITSTOP — EVIDENCE CHAIN ",
           titleAlignment: "center",
           borderStyle: "double",
           padding: 1,
           borderColor: chain.verdict === "VERIFIED" ? "green" : chain.verdict === "BLOCKED" ? "red" : "yellow",
-        }),
+        })),
       );
       console.log(chalk.dim(`\nSealed chain written to ${sealed.path} (digest ${sealed.evidence.digest.slice(0, 12)}…)`));
       if (!opts.verbose) {

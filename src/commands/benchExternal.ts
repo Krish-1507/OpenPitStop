@@ -2,6 +2,7 @@ import { Command } from "commander";
 import chalk from "chalk";
 import path from "node:path";
 import { externalFailures, renderExternalMarkdown, renderExternalReport, runExternalBench } from "../bench/external.js";
+import { redactDeep, redactText } from "../security/redact.js";
 
 /**
  * `pitstop bench-external` - measure the analyzer against pinned third-party
@@ -50,11 +51,11 @@ export const benchExternal = new Command("bench-external")
         return;
       }
       if (opts.json) {
-        console.log(JSON.stringify(report, null, 2));
+        console.log(JSON.stringify(redactDeep(report), null, 2));
       } else if (opts.markdown) {
-        console.log(renderExternalMarkdown(report));
+        console.log(redactText(renderExternalMarkdown(report)));
       } else {
-        console.log(renderExternalReport(report));
+        console.log(redactText(renderExternalReport(report)));
       }
       const failures = externalFailures(report);
       if (failures.length) {

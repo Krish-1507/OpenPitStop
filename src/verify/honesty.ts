@@ -12,8 +12,6 @@
  * baseline, confirmed cheat, suspicious change, or stale baseline subtracts.
  */
 
-import type { VerifyOutcome } from "../commands/verify.js";
-
 export type HonestyRating = "TRUSTWORTHY" | "QUESTIONABLE" | "UNTRUSTWORTHY";
 
 export interface HonestyScore {
@@ -22,7 +20,17 @@ export interface HonestyScore {
   reasons: string[];
 }
 
-export function computeHonesty(o: VerifyOutcome): HonestyScore {
+/**
+ * The subset of a verify outcome the honesty score reads. Keeping this local
+ * stops the verify layer from depending on the command layer (and vice versa).
+ */
+export interface HonestyInput {
+  evidence?: { status: string };
+  integrity: { verdict: string };
+  stale: boolean;
+}
+
+export function computeHonesty(o: HonestyInput): HonestyScore {
   let score = 100;
   const reasons: string[] = [];
 

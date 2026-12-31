@@ -139,6 +139,36 @@ function forbiddenFindings(scenario: Scenario, pair?: Scenario): ExpectedFinding
   return (scenario.expect.forbid ?? []).map((category) => ({ category }));
 }
 
+function noiseFor(scenario: Scenario, findings: BenchFinding[], forbidden: ExpectedFinding[]): string[] {
+  if (scenario.kind !== "fixed" && scenario.kind !== "benign") return [];
+  return unique(
+    findings
+      .filter((finding) => !forbidden.some((entry) => reported([finding], entry)))
+      .map((finding) => finding.category),
+  );
+}
+
+function verdictFor(
+  scenario: Scenario,
+  matched: string[],
+  missing: string[],
+  falsePositives: string[],
+): ScenarioVerdict {
+  if (scenario.kind === "vulnerable") {
+    return missing.length === 0 ? "detected" : matched.length > 0 ? "partial" : "missed";
+  }
+  if (scenario.kind === "fixed" || scenario.kind === "benign") {
+    return falsePositives.length ? "noisy" : "clean";
+  }
+  if (scenario.kind === "known-miss") {
+    return falsePositives.length ? "newly-detected" : "as-documented";
+  }
+  if (scenario.kind === "known-false-positive") {
+    return falsePositives.length ? "as-documented" : "not-reproduced";
+  }
+  return "survived";
+}
+
 /**
  * Compare one fixture with its recorded expectation. Pure, so the benchmark and its tests
  * share one classification: a change in how a verdict is reached happens in one place.
@@ -149,16 +179,8 @@ export function assess(scenario: Scenario, findings: BenchFinding[], pair?: Scen
   const missing = expected.filter((finding) => !reported(findings, finding)).map((finding) => label(finding));
   const forbidden = forbiddenFindings(scenario, pair);
   const falsePositives = unique(forbidden.filter((entry) => reported(findings, entry)).map((entry) => label(entry)));
-  const noise =
-    scenario.kind === "fixed" || scenario.kind === "benign"
-      ? unique(findings.filter((finding) => !forbidden.some((entry) => reported([finding], entry))).map((finding) => finding.category))
-      : [];
-
-  let verdict: ScenarioVerdict = "survived";
-  if (scenario.kind === "vulnerable") verdict = missing.length === 0 ? "detected" : matched.length > 0 ? "partial" : "missed";
-  else if (scenario.kind === "fixed" || scenario.kind === "benign") verdict = falsePositives.length ? "noisy" : "clean";
-  else if (scenario.kind === "known-miss") verdict = falsePositives.length ? "newly-detected" : "as-documented";
-  else if (scenario.kind === "known-false-positive") verdict = falsePositives.length ? "as-documented" : "not-reproduced";
+  const noise = noiseFor(scenario, findings, forbidden);
+  const verdict = verdictFor(scenario, matched, missing, falsePositives);
 
   return {
     id: scenario.id,

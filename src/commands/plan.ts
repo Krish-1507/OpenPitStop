@@ -9,6 +9,7 @@ import { computeImpact, type ChangeImpact } from "../architecture/impact.js";
 import { buildUnderstanding } from "../understand/index.js";
 import { walkFiles } from "../analyzers/util.js";
 import { LANGUAGE_ADAPTERS } from "../languages/adapters.js";
+import { redactText } from "../security/redact.js";
 
 export const plan = new Command("plan")
   .description(
@@ -58,7 +59,7 @@ export const plan = new Command("plan")
           thenRun
         : chalk.bold("impact at planning:") + " " + chalk.dim("not recorded — this plan predates impact-aware planning");
       console.log(
-        boxen(
+        redactText(boxen(
           `${chalk.bold("plan:")} ${chalk.cyan(loaded.plan.id)}\n${chalk.bold("goal:")} ${loaded.plan.goal}\n\n` +
             `${chalk.bold("steps:")}\n${(loaded.plan.steps ?? []).map((s, i) => `  ${i + 1}. ${s}`).join("\n") || chalk.dim("  (none)")}\n\n` +
             `${chalk.bold("expected paths:")}\n${loaded.plan.expectedPaths.map((p) => `  · ${p}`).join("\n")}\n\n` +
@@ -68,7 +69,7 @@ export const plan = new Command("plan")
             (scope.unplanned.length ? `\n${scope.unplanned.map((f) => `  ! ${f}`).join("\n")}` : "") +
             `\n\nevidence: ${loaded.check.status}`,
           { title: " PITSTOP — CHANGE PLAN ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: loaded.check.status === "verified" ? "cyan" : "red" },
-        ),
+        )),
       );
       return;
     }
@@ -122,13 +123,13 @@ export const plan = new Command("plan")
       return;
     }
     console.log(
-      boxen(
+      redactText(boxen(
         `${chalk.bold("plan:")} ${chalk.cyan(plan.id)}\n${chalk.bold("goal:")} ${plan.goal}\n` +
           `${chalk.bold("scope:")} ${plan.expectedPaths.join(", ")}\n` +
           `${chalk.bold("verification:")} ${plan.verification.commands.join(", ")}\n\n` +
           chalk.dim(`${created.file}\n${created.latest} (latest — architecture-check --against-plan reads this)`),
         { title: " PITSTOP — PLAN CREATED ", titleAlignment: "center", borderStyle: "round", padding: 1, borderColor: "cyan" },
-      ),
+      )),
     );
     if (impact) console.log("\n" + renderPlanImpact(impact));
     if (skippedPaths.length) {
@@ -225,13 +226,13 @@ function renderPlanImpact(impact: ChangeImpact): string {
   }
   lines.push("  then: " + impact.recommended.map((recommendation) => recommendation.command).join(", "));
   const color = impact.constraints.some((constraint) => constraint.kind !== "boundary") ? "yellow" : "cyan";
-  return boxen(lines.join("\n"), {
+  return redactText(boxen(lines.join("\n"), {
     title: " PITSTOP — PLAN IMPACT ",
     titleAlignment: "center",
     borderStyle: "round",
     padding: 1,
     borderColor: color as any,
-  });
+  }));
 }
 
 export default plan;
