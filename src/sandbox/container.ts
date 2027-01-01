@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { execa } from "execa";
 
 export const SANDBOX_IMAGE = "node:22-bookworm-slim";
+const DOCKER_PROBE_TIMEOUT_MS = 30_000;
+const DOCKER_PROBE_ATTEMPTS = 2;
 const OMIT = new Set([".git", ".pitstop", ".ssh", ".aws", ".azure", ".gcloud", ".npmrc", ".pypirc", ".netrc", ".docker", "__pycache__", ".pytest_cache"]);
 export function sandboxExcluded(name: string): boolean {
   return OMIT.has(name) || /^\.env(?:\.|$)/i.test(name) || /\.(pem|key|p12|pfx)$/i.test(name) || /^(credentials|id_rsa|id_ed25519)$/i.test(name);
@@ -103,6 +105,22 @@ function sandboxRoutes(kind: "pen" | "ledger" | "repro", routes: unknown): unkno
   return undefined;
 }
 
+async function verifyDockerEngine(image: string): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < DOCKER_PROBE_ATTEMPTS; attempt++) {
+    try {
+      const info = await execa("docker", ["info", "--format", "{{.OSType}}"], { timeout: DOCKER_PROBE_TIMEOUT_MS, windowsHide: true });
+      if (info.stdout.trim() !== "linux") throw new Error("a Linux Docker engine is required");
+      await execa("docker", ["image", "inspect", image], { timeout: DOCKER_PROBE_TIMEOUT_MS, windowsHide: true });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 < DOCKER_PROBE_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+  throw lastError;
+}
+
 export async function runIsolated<T>(
   repo: string,
   kind: "pen" | "ledger" | "repro",
@@ -113,9 +131,7 @@ export async function runIsolated<T>(
   const name = `pitstop-${randomUUID()}`;
   let stage: string | undefined;
   try {
-    const info = await execa("docker", ["info", "--format", "{{.OSType}}"], { timeout: 10000, windowsHide: true });
-    if (info.stdout.trim() !== "linux") throw new Error("a Linux Docker engine is required");
-    await execa("docker", ["image", "inspect", image], { timeout: 10000, windowsHide: true });
+    await verifyDockerEngine(image);
     stage = fs.mkdtempSync(path.join(os.tmpdir(), "pitstop-isolation-"));
     fs.chmodSync(stage, 0o755);
     stageSandboxTree(repo, path.join(stage, "repo"));
